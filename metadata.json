@@ -1,0 +1,6 @@
+{
+  "name": "海斗Stream",
+  "description": "YouTube（海斗tube InnerTube直結）・Instagramからyt-dlpでHLSストリームを抽出して再生する統合動画プレイヤー",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
