@@ -482,6 +482,177 @@ export async function createApp(options?: {
     return type === 'streaming' ? FALLBACK_ORICON_STREAMING : FALLBACK_ORICON_DIGITAL;
   }
 
+  interface LiveChartEntry {
+    rank: number;
+    title: string;
+    artist: string;
+    artworkUrl: string;
+    releaseDate?: string;
+    source: string;
+    updatedAt: string;
+  }
+
+  function upgradeAppleArt(raw?: string): string {
+    if (!raw) return '';
+    return String(raw).replace(/\/\d+x\d+bb(\.[a-z]+)$/i, '/600x600bb$1');
+  }
+
+  function cleanSongQueryTitle(title: string): string {
+    return title
+      .replace(/\s*\(feat\.[^)]*\)/gi, '')
+      .replace(/\s*\[feat\.[^\]]*\]/gi, '')
+      .trim();
+  }
+
+  async function fetchLiveJapanTopChart(limit = 10): Promise<{
+    source: string;
+    updatedAt: string;
+    entries: LiveChartEntry[];
+  }> {
+    const safeLimit = Math.min(Math.max(limit, 5), 25);
+
+    // Primary: Apple Music Japan Official Most Played RSS (JSON)
+    try {
+      const resp = await fetch(
+        `https://rss.applemarketingtools.com/api/v2/jp/music/most-played/${safeLimit}/songs.json`,
+        {
+          headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'ja,en;q=0.8' },
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      if (resp.ok) {
+        const json: any = await resp.json();
+        const results = Array.isArray(json?.feed?.results) ? json.feed.results : [];
+        if (results.length > 0) {
+          const updatedAt = String(json?.feed?.updated || new Date().toISOString());
+          const entries: LiveChartEntry[] = results.slice(0, safeLimit).map((item: any, idx: number) => ({
+            rank: idx + 1,
+            title: String(item.name || '').trim(),
+            artist: String(item.artistName || '').trim(),
+            artworkUrl: upgradeAppleArt(item.artworkUrl100),
+            releaseDate: item.releaseDate ? String(item.releaseDate) : undefined,
+            source: 'Apple Music Japan',
+            updatedAt,
+          })).filter((e: LiveChartEntry) => Boolean(e.title));
+          if (entries.length > 0) {
+            return { source: 'Apple Music Japan', updatedAt, entries };
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('[TopChart] Apple Music RSS failed:', err?.message);
+    }
+
+    // Secondary: iTunes Japan Top Songs RSS (JSON)
+    const resp2 = await fetch(
+      `https://itunes.apple.com/jp/rss/topsongs/limit=${safeLimit}/json`,
+      {
+        headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'ja,en;q=0.8' },
+        signal: AbortSignal.timeout(7000),
+      }
+    );
+    if (!resp2.ok) {
+      throw new Error(`Chart fetch failed (HTTP ${resp2.status})`);
+    }
+    const json2: any = await resp2.json();
+    const rawEntries = Array.isArray(json2?.feed?.entry) ? json2.feed.entry : [];
+    const updatedAt2 = String(json2?.feed?.updated?.label || new Date().toISOString());
+    const entries2: LiveChartEntry[] = rawEntries
+      .slice(0, safeLimit)
+      .map((item: any, idx: number) => {
+        const imgs = Array.isArray(item['im:image']) ? item['im:image'] : [];
+        const largest = imgs[imgs.length - 1]?.label || '';
+        return {
+          rank: idx + 1,
+          title: String(item['im:name']?.label || '').trim(),
+          artist: String(item['im:artist']?.label || '').trim(),
+          artworkUrl: upgradeAppleArt(largest),
+          releaseDate: item['im:releaseDate']?.label ? String(item['im:releaseDate'].label).slice(0, 10) : undefined,
+          source: 'iTunes Japan',
+          updatedAt: updatedAt2,
+        };
+      })
+      .filter((e: LiveChartEntry) => Boolean(e.title));
+
+    if (entries2.length === 0) {
+      throw new Error('No live chart entries returned');
+    }
+    return { source: 'iTunes Japan', updatedAt: updatedAt2, entries: entries2 };
+  }
+
+  async function getRealTop5Chart(): Promise<{
+    source: string;
+    updatedAt: string;
+    items: Array<OriconItem & { releaseDate?: string; needsSearch?: boolean }>;
+  }> {
+    const cacheKey = 'music:real_top5:jp';
+    const cached = kvCache.get<{
+      source: string;
+      updatedAt: string;
+      items: Array<OriconItem & { releaseDate?: string; needsSearch?: boolean }>;
+    }>(cacheKey);
+    if (cached && cached.items?.length > 0) {
+      return cached;
+    }
+
+    const live = await fetchLiveJapanTopChart(10);
+    const yt = await getInnertubeWithTimeout(process.env.VERCEL ? 4500 : 8000);
+
+    const resolved = await Promise.all(
+      live.entries.slice(0, 5).map(async (entry) => {
+        const primaryArtist = entry.artist.split(/[,、&＆]/)[0]?.trim() || entry.artist;
+        const cleanTitle = cleanSongQueryTitle(entry.title);
+        if (yt) {
+          try {
+            const q = `${cleanTitle} ${primaryArtist}`.trim();
+            const searchRes: any = await Promise.race([
+              yt.music.search(q, { type: 'song' }),
+              new Promise<null>((r) => setTimeout(() => r(null), 3500)),
+            ]);
+            const topSong = getSearchShelfContents(searchRes, 'songs')[0];
+            if (topSong && topSong.id) {
+              return {
+                id: topSong.id,
+                rank: entry.rank,
+                title: entry.title,
+                artist: entry.artist,
+                artistId: (topSong as any).artists?.[0]?.id,
+                metric: `${live.source} #${entry.rank}`,
+                thumbnail: entry.artworkUrl || getBestThumbnail((topSong as any).thumbnails || []),
+                duration: (topSong as any).duration?.text || '',
+                durationSeconds: parseDurationToSeconds((topSong as any).duration?.text || ''),
+                rankType: 'streaming' as const,
+                releaseDate: entry.releaseDate,
+                needsSearch: false,
+              };
+            }
+          } catch {
+            // keep real chart entry with artwork
+          }
+        }
+        return {
+          id: `chart_jp_${entry.rank}`,
+          rank: entry.rank,
+          title: entry.title,
+          artist: entry.artist,
+          metric: `${live.source} #${entry.rank}`,
+          thumbnail: entry.artworkUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&h=300&fit=crop',
+          rankType: 'streaming' as const,
+          releaseDate: entry.releaseDate,
+          needsSearch: true,
+        };
+      })
+    );
+
+    const payload = {
+      source: live.source,
+      updatedAt: live.updatedAt,
+      items: resolved,
+    };
+    kvCache.set(cacheKey, payload, 30 * 60); // 30-min cache
+    return payload;
+  }
+
   async function getInnertubeWithTimeout(timeoutMs = process.env.VERCEL ? 6000 : 10000): Promise<any | null> {
     try {
       return await Promise.race([
@@ -515,7 +686,28 @@ export async function createApp(options?: {
       return cachedItems;
     }
 
-    const rawEntries = await fetchOriconRawChart(type);
+    let rawEntries: Array<{ rank: number; title: string; artist: string; metric: string; artworkUrl?: string }> = [];
+    // Prefer real-time live Apple Music / iTunes Japan chart when Oricon blocks scraping
+    try {
+      const scraped = await fetchOriconRawChart(type);
+      const isStaticFallback =
+        scraped === FALLBACK_ORICON_STREAMING || scraped === FALLBACK_ORICON_DIGITAL;
+      if (!isStaticFallback && scraped.length > 0) {
+        rawEntries = scraped;
+      } else {
+        const live = await fetchLiveJapanTopChart(10);
+        rawEntries = live.entries.map((e) => ({
+          rank: e.rank,
+          title: e.title,
+          artist: e.artist,
+          metric: `${live.source} #${e.rank}`,
+          artworkUrl: e.artworkUrl,
+        }));
+      }
+    } catch {
+      rawEntries = type === 'streaming' ? FALLBACK_ORICON_STREAMING : FALLBACK_ORICON_DIGITAL;
+    }
+
     const yt = await getInnertubeWithTimeout(process.env.VERCEL ? 4500 : 8000);
 
     if (!yt) {
@@ -525,7 +717,7 @@ export async function createApp(options?: {
     const items: OriconItem[] = await Promise.all(
       rawEntries.slice(0, 10).map(async (raw) => {
         try {
-          const searchQuery = `${raw.title} ${raw.artist}`.trim();
+          const searchQuery = `${cleanSongQueryTitle(raw.title)} ${raw.artist.split(/[,、&＆]/)[0] || raw.artist}`.trim();
           const searchPromise = yt.music.search(searchQuery, { type: 'song' });
           const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 2500));
           const searchRes: any = await Promise.race([searchPromise, timeoutPromise]);
@@ -539,7 +731,7 @@ export async function createApp(options?: {
               artist: normalizeArtistName(raw.artist || (topSong as any).artists?.[0]?.name || 'Artist'),
               artistId: (topSong as any).artists?.[0]?.id,
               metric: raw.metric,
-              thumbnail: getBestThumbnail((topSong as any).thumbnails || []),
+              thumbnail: raw.artworkUrl || getBestThumbnail((topSong as any).thumbnails || []),
               duration: (topSong as any).duration?.text || '',
               durationSeconds: parseDurationToSeconds((topSong as any).duration?.text || ''),
               rankType: type,
@@ -554,27 +746,57 @@ export async function createApp(options?: {
           title: raw.title,
           artist: raw.artist,
           metric: raw.metric,
-          thumbnail: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&h=300&fit=crop',
+          thumbnail: raw.artworkUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&h=300&fit=crop',
           rankType: type,
         };
       })
     );
 
     if (items.length > 0 && items.some((x) => !x.id.startsWith('oricon_'))) {
-      kvCache.set(cacheKey, items, 6 * 3600); // 6 hours persistent cache
+      kvCache.set(cacheKey, items, 30 * 60); // 30-min cache for live chart
     }
 
     return items;
   }
 
-  // Dedicated Oricon Ranking Endpoint
+  // Real TOP 5 songs actually played inside 海斗music (from appState.analytics.trackPlays)
+  app.get('/api/music/top5', (_req, res) => {
+    const entries = Object.values(appState.analytics.trackPlays || {})
+      .filter((t) => Boolean(t && t.videoId && (Number(t.playCount) || 0) > 0))
+      .sort((a, b) => {
+        const diff = (Number(b.playCount) || 0) - (Number(a.playCount) || 0);
+        if (diff !== 0) return diff;
+        return String(b.lastPlayed || '').localeCompare(String(a.lastPlayed || ''));
+      })
+      .slice(0, 5)
+      .map((t, idx) => ({
+        id: t.videoId,
+        rank: idx + 1,
+        title: t.title || t.videoId,
+        artist: t.artist || 'Unknown Artist',
+        thumbnail: t.thumbnail || '',
+        playCount: Number(t.playCount) || 0,
+        lastPlayed: t.lastPlayed || '',
+        metric: `${Number(t.playCount) || 0}回再生`,
+        rankType: 'streaming' as const,
+      }));
+
+    res.json({
+      source: '海斗music 再生数',
+      totalTracksPlayed: appState.analytics.totalTracksPlayed || 0,
+      updatedAt: new Date().toISOString(),
+      items: entries,
+    });
+  });
+
+  // Dedicated Oricon / Real Ranking Endpoint
   app.get('/api/music/oricon', async (req, res) => {
     try {
       const type = (req.query.type === 'digital' ? 'digital' : 'streaming') as 'streaming' | 'digital';
       const items = await getOriconChart(type);
       res.json({
         type,
-        chartName: type === 'streaming' ? 'オリコン週間ストリーミングランキング' : 'オリコン週間デジタルシングル(単曲)ランキング',
+        chartName: type === 'streaming' ? '日本人気ランキング' : '日本ダウンロードランキング',
         updatedAt: new Date().toISOString(),
         items,
       });
@@ -5584,7 +5806,18 @@ export async function createApp(options?: {
   // --- Real-time WebSocket & Serverless Polling Fallback Setup ---
   const shouldAttachWs = options?.attachWs !== false && !isVercel;
   const server = shouldAttachWs ? (options?.server ?? http.createServer(app)) : null;
-  const wss = server ? new WebSocketServer({ server }) : null;
+  const wss = server ? new WebSocketServer({ noServer: true }) : null;
+  if (server && wss) {
+    server.on('upgrade', (req, socket, head) => {
+      const reqPath = (req.url || '').split('?')[0];
+      if (reqPath === '/wisp' || reqPath.startsWith('/wisp/')) {
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    });
+  }
 
   interface WsClientMeta {
     username?: string;

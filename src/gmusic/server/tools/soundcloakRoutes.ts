@@ -77,6 +77,8 @@ async function fetchSoundCloudClientId(forceRefresh = false): Promise<string> {
   return clientIdPromise;
 }
 
+let cachedDiscover: { tracks: any[]; expiresAt: number } | null = null;
+
 async function scApiFetch(pathAndQuery: string): Promise<any> {
   const clientId = await fetchSoundCloudClientId(false);
   const sep = pathAndQuery.includes('?') ? '&' : '?';
@@ -87,7 +89,7 @@ async function scApiFetch(pathAndQuery: string): Promise<any> {
       Origin: 'https://soundcloud.com',
       Referer: 'https://soundcloud.com/',
     },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(5000),
   });
 
   if (resp.status === 401 || resp.status === 403) {
@@ -99,14 +101,19 @@ async function scApiFetch(pathAndQuery: string): Promise<any> {
         Origin: 'https://soundcloud.com',
         Referer: 'https://soundcloud.com/',
       },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(5000),
     });
   }
 
   if (!resp.ok) {
     throw new Error(`SoundCloud API HTTP ${resp.status}`);
   }
-  return resp.json();
+  const text = await resp.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('SoundCloud API returned invalid JSON');
+  }
 }
 
 function rankTranscodings(transcodings: any[]): any[] {
@@ -172,6 +179,9 @@ function mapScTrack(raw: any) {
 export function registerSoundCloakRoutes(app: Express) {
   // Trending / Discover mixed selections & fallback charts
   app.get('/api/tools/soundcloak/discover', async (_req: Request, res: Response) => {
+    if (cachedDiscover && Date.now() < cachedDiscover.expiresAt && cachedDiscover.tracks.length > 0) {
+      return res.json({ success: true, tracks: cachedDiscover.tracks });
+    }
     try {
       const tracks: any[] = [];
       const seen = new Set<string>();
@@ -219,6 +229,10 @@ export function registerSoundCloakRoutes(app: Express) {
             tracks.push(mapScTrack(t));
           }
         }
+      }
+
+      if (tracks.length > 0) {
+        cachedDiscover = { tracks, expiresAt: Date.now() + 5 * 60 * 1000 };
       }
 
       return res.json({ success: true, tracks });

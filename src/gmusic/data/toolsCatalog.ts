@@ -29,6 +29,7 @@ export interface ToolCatalogItem {
   subtitle: string;
   mode: 'native' | 'iframe';
   mountPath?: string;
+  scramjetUrl?: string;
   presets?: ToolPreset[];
   repoSlug: string;
 }
@@ -181,9 +182,10 @@ export const TOOLS_CATALOG: ToolCatalogItem[] = [
     name: 'MangaRW v2',
     shortName: 'MangaRW',
     category: 'manga',
-    subtitle: '軽量WebP画像圧縮・広告除去マンガリーダー',
+    subtitle: 'マンガリーダー（GASは従来方式 / Render等はScramjet経由）',
     mode: 'iframe',
     mountPath: '/api/tools-app/mangarw/',
+    scramjetUrl: 'https://mangarw.com/',
     repoSlug: 'na8526130-cell/mangarw-v2',
   },
   {
@@ -191,9 +193,10 @@ export const TOOLS_CATALOG: ToolCatalogItem[] = [
     name: 'Momon-ga',
     shortName: 'Momon-ga',
     category: 'manga',
-    subtitle: '高速マンガリーダー（momonga-km.com 取得）',
+    subtitle: 'マンガリーダー（GASは従来方式 / Render等はScramjet経由）',
     mode: 'iframe',
-    mountPath: '/api/tools-app/momonga/',
+    mountPath: '/api/tools-app/momonga/cartoonist/%E3%82%82%E3%82%82%E3%82%93%E3%81%8C/',
+    scramjetUrl: 'https://momon-ga.la/cartoonist/%E3%82%82%E3%82%82%E3%82%93%E3%81%8C/',
     repoSlug: 'na8526130-cell/Momon-ga',
   },
 ];

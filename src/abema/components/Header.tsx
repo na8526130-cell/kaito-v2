@@ -60,6 +60,7 @@ export function Header({
               <option value="iptv" className="bg-[#141414]">IPTV</option>
               <option value="kaito-music" className="bg-[#141414]">kaito-music</option>
               <option value="kaito-abema" className="bg-[#141414]">kaito-abema</option>
+              <option value="kaito-downloader" className="bg-[#141414]">海斗ダウンローダー</option>
             </select>
           )}
         </div>

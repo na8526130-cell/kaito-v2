@@ -406,8 +406,45 @@ export const HomeExploreView: React.FC = () => {
 
   // Oricon Chart States
   const [oriconList, setOriconList] = useState<OriconTrack[]>([]);
+  const [realTop5, setRealTop5] = useState<Array<OriconTrack & { playCount?: number }>>([]);
+  const [realTop5Loading, setRealTop5Loading] = useState<boolean>(true);
   const [artistMetaMap, setArtistMetaMap] = useState<Record<string, CachedArtistMeta>>({});
   const [artistMetaLoaded, setArtistMetaLoaded] = useState(false);
+
+  const loadRealTop5 = () => {
+    fetch('/api/music/top5')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!json) return;
+        if (Array.isArray(json.items)) {
+          setRealTop5(json.items.slice(0, 5));
+        }
+      })
+      .catch(() => {
+        // leave current state unchanged
+      })
+      .finally(() => {
+        setRealTop5Loading(false);
+      });
+  };
+
+  useEffect(() => {
+    setRealTop5Loading(true);
+    loadRealTop5();
+  }, [exploreReloadSeq]);
+
+  // Refresh TOP 5 shortly after a track starts playing so real play counts update live
+  useEffect(() => {
+    if (!currentTrack?.id) return;
+    const timer = setTimeout(() => {
+      loadRealTop5();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [currentTrack?.id]);
+
+  const handlePlayTop5Track = (track: OriconTrack & { playCount?: number }) => {
+    playTrack(track, realTop5.length > 0 ? realTop5 : [track]);
+  };
 
   useEffect(() => {
     let active = true;
@@ -1171,6 +1208,135 @@ export const HomeExploreView: React.FC = () => {
               <Settings className="w-5 h-5" />
             </button>
           </div>
+        </div>
+
+        {/* Real 海斗music Most-Played TOP 5 (Top of Site) */}
+        <div className="mt-3 rounded-2xl bg-[#111119] border border-white/10 p-3.5 sm:p-4 space-y-2.5 shadow-lg shadow-black/30">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-red-500 to-amber-500 flex items-center justify-center shrink-0">
+                <Award className="w-4 h-4 text-white" />
+              </span>
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <h2 className="text-sm sm:text-base font-black text-white tracking-tight">
+                  人気 TOP 5
+                </h2>
+                <span className="text-[10px] font-bold text-red-300 bg-red-500/15 border border-red-500/30 px-1.5 py-0.5 rounded whitespace-nowrap">
+                  海斗music 再生数
+                </span>
+              </div>
+            </div>
+
+            {realTop5.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handlePlayTop5Track(realTop5[0])}
+                className="px-3 py-1.5 rounded-full bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>再生</span>
+              </button>
+            )}
+          </div>
+
+          {realTop5Loading && realTop5.length === 0 ? (
+            <div className="space-y-2">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3 px-2 py-1.5 animate-pulse">
+                  <div className="w-5 h-4 rounded bg-neutral-800 shrink-0" />
+                  <div className="w-10 h-10 rounded-lg bg-neutral-800 shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <div className="h-3.5 bg-neutral-800 rounded w-3/5" />
+                    <div className="h-2.5 bg-neutral-900 rounded w-2/5" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : realTop5.length === 0 ? (
+            <div className="py-5 text-center text-xs text-neutral-400">
+              まだ再生データがありません。海斗music で曲を再生すると、よく聴かれている TOP 5 がここに表示されます。
+            </div>
+          ) : (
+            <div className="divide-y divide-white/5">
+              {realTop5.slice(0, 5).map((track, idx) => {
+                const isCurrent = currentTrack?.id === track.id;
+                const isLiked = likedTrackIds.has(track.id);
+                const rankColor =
+                  idx === 0
+                    ? 'text-amber-400'
+                    : idx === 1
+                    ? 'text-neutral-200'
+                    : idx === 2
+                    ? 'text-orange-400'
+                    : 'text-neutral-400';
+
+                return (
+                  <div
+                    key={track.id || idx}
+                    onClick={() => handlePlayTop5Track(track)}
+                    className={`flex items-center gap-3 px-1.5 sm:px-2 py-2 rounded-xl hover:bg-white/5 group transition-colors cursor-pointer ${
+                      isCurrent ? 'bg-red-950/25' : ''
+                    }`}
+                  >
+                    <span
+                      className={`w-5 text-center text-sm font-black tabular-nums shrink-0 ${
+                        isCurrent ? 'text-red-500' : rankColor
+                      }`}
+                    >
+                      {track.rank || idx + 1}
+                    </span>
+
+                    <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-neutral-900 shrink-0">
+                      <SafeImage
+                        src={track.thumbnail}
+                        alt={track.title}
+                        useBase64
+                        className="w-full h-full object-cover"
+                      />
+                      <div
+                        className={`absolute inset-0 bg-black/50 flex items-center justify-center text-white transition-opacity ${
+                          isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      </div>
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <p
+                        className={`text-xs sm:text-[13px] font-bold truncate ${
+                          isCurrent ? 'text-red-400' : 'text-white'
+                        }`}
+                      >
+                        {track.title}
+                      </p>
+                      <p className="text-[11px] text-neutral-400 truncate">
+                        {track.artist}
+                      </p>
+                    </div>
+
+                    {typeof track.playCount === 'number' && track.playCount > 0 && (
+                      <span className="text-[11px] font-mono font-bold text-neutral-300 bg-white/5 border border-white/10 px-2 py-0.5 rounded-md tabular-nums shrink-0">
+                        {track.playCount}回
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleLikeTrack(track);
+                      }}
+                      className="w-8 h-8 flex items-center justify-center text-neutral-400 hover:text-red-500 transition-colors cursor-pointer shrink-0"
+                      title={isLiked ? 'お気に入り解除' : 'お気に入りに追加'}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-red-500 text-red-500' : ''}`} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Compact Studio Launcher Grid (Mobile & PC 1-tap access) */}

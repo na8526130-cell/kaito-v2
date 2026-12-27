@@ -1,21 +1,41 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Home, Maximize2, Minimize2, RotateCw } from 'lucide-react';
-import type { ToolCatalogItem } from '../../data/toolsCatalog';
+import type { ToolCatalogItem, ToolPreset } from '../../data/toolsCatalog';
 
 interface EmbeddedToolFrameProps {
   tool: ToolCatalogItem;
 }
 
+function isGasRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { google?: { script?: { run?: unknown } } }).google?.script?.run)
+  );
+}
+
+function resolveToolPresets(tool: ToolCatalogItem): ToolPreset[] {
+  if (tool.scramjetUrl && !isGasRuntime()) {
+    const legacyPath = tool.mountPath || '/';
+    const scramjetPath = `/scramjet/?url=${encodeURIComponent(tool.scramjetUrl)}&fallback=${encodeURIComponent(legacyPath)}&title=${encodeURIComponent(tool.name)}`;
+    return [
+      { label: 'Scramjet', path: scramjetPath },
+      { label: '従来方式', path: legacyPath },
+    ];
+  }
+  return tool.presets || [];
+}
+
 export const EmbeddedToolFrame: React.FC<EmbeddedToolFrameProps> = ({ tool }) => {
-  const defaultPath = tool.presets?.[0]?.path || tool.mountPath || '/';
+  const effectivePresets = useMemo(() => resolveToolPresets(tool), [tool]);
+  const defaultPath = effectivePresets[0]?.path || tool.mountPath || '/';
   const [framePath, setFramePath] = useState(defaultPath);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    setFramePath(tool.presets?.[0]?.path || tool.mountPath || '/');
+    setFramePath(defaultPath);
     setReloadSeq((n) => n + 1);
-  }, [tool.id, tool.mountPath, tool.presets]);
+  }, [tool.id, defaultPath]);
 
   const frameUrl = `${framePath}${framePath.includes('?') ? '&' : '?'}_v=${reloadSeq}`;
 
@@ -37,9 +57,9 @@ export const EmbeddedToolFrame: React.FC<EmbeddedToolFrameProps> = ({ tool }) =>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          {tool.presets && tool.presets.length > 0 && (
+          {effectivePresets.length > 0 && (
             <div className="flex items-center gap-1 bg-neutral-950 p-0.5 rounded-lg border border-neutral-800 mr-1">
-              {tool.presets.map((p) => {
+              {effectivePresets.map((p) => {
                 const active = framePath === p.path;
                 return (
                   <button

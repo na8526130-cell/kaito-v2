@@ -1,5 +1,5 @@
 {
-  "totalAccessCount": 158,
+  "totalAccessCount": 161,
   "accounts": [
     {
       "id": "usr_1793521133121_m6do1",
@@ -327,7 +327,7 @@
   },
   "analytics": {
     "totalPlaybackSeconds": 5615,
-    "totalTracksPlayed": 22,
+    "totalTracksPlayed": 23,
     "trackPlays": {
       "dQw4w9WgXcQ": {
         "videoId": "dQw4w9WgXcQ",
@@ -480,6 +480,14 @@
         "thumbnail": "https://i.ytimg.com/vi/iSgswUq0Qcg/hqdefault.jpg",
         "playCount": 1,
         "lastPlayed": "2026-11-29T04:21:41.410Z"
+      },
+      "mN3MEypzw2A": {
+        "videoId": "mN3MEypzw2A",
+        "title": "Editorial",
+        "artist": "Official髭男dism",
+        "thumbnail": "https://yt3.googleusercontent.com/zZy89DQBNNe9nMoOeR-xiJKiINPI1Y1YzePRO2Fwt4pj20Tm_FkBHnQODMAoxapzaT_tiSacaKR3TiVb=w1200-h1200-l90-rj",
+        "playCount": 1,
+        "lastPlayed": "2026-12-27T08:21:28.612Z"
       }
     },
     "searchQueries": {
@@ -516,7 +524,7 @@
     },
     "hourlyVisits": {
       "4": 8,
-      "8": 16,
+      "8": 19,
       "9": 63,
       "10": 7,
       "11": 27,
@@ -527,15 +535,15 @@
     },
     "clientDevices": {
       "desktop": 3,
-      "mobile": 131,
+      "mobile": 134,
       "tablet": 0
     },
     "clientBrowsers": {
-      "Safari": 131,
+      "Safari": 134,
       "Other": 3
     },
     "clientOS": {
-      "macOS": 131,
+      "macOS": 134,
       "Other": 3
     },
     "lyricsStats": {

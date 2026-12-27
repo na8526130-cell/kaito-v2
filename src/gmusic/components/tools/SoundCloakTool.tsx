@@ -56,12 +56,55 @@ export const SoundCloakTool: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
 
+  const fetchJsonSafe = async (url: string, fallbackError: string, retries = 1): Promise<any> => {
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const resp = await fetch(url, {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+        const text = await resp.text();
+        let data: any = null;
+        if (text) {
+          try {
+            data = JSON.parse(text);
+          } catch {
+            data = null;
+          }
+        }
+        if (data && typeof data === 'object') {
+          if (!resp.ok && data.success === undefined) {
+            throw new Error(data.error || `${fallbackError} (HTTP ${resp.status})`);
+          }
+          return data;
+        }
+        if (!resp.ok) {
+          throw new Error(`${fallbackError} (HTTP ${resp.status})`);
+        }
+        throw new Error(fallbackError);
+      } catch (err: any) {
+        const rawMsg = String(err?.message || '');
+        const normalized = /did not match the expected pattern|unexpected token|json/i.test(rawMsg)
+          ? fallbackError
+          : rawMsg || fallbackError;
+        lastErr = new Error(normalized);
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, 450));
+        }
+      }
+    }
+    throw lastErr || new Error(fallbackError);
+  };
+
   const loadDiscover = async () => {
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch('/api/tools/soundcloak/discover');
-      const data = await resp.json();
+      const data = await fetchJsonSafe(
+        '/api/tools/soundcloak/discover',
+        'SoundCloudフィードを取得できませんでした'
+      );
       if (!data.success) throw new Error(data.error || 'SoundCloudフィードを取得できませんでした');
       setTracks(data.tracks || []);
       setSearchKind('tracks');
@@ -95,10 +138,10 @@ export const SoundCloakTool: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch(
-        `/api/tools/soundcloak/search?q=${encodeURIComponent(trimmed)}&kind=${searchKind}`
+      const data = await fetchJsonSafe(
+        `/api/tools/soundcloak/search?q=${encodeURIComponent(trimmed)}&kind=${searchKind}`,
+        '検索に失敗しました'
       );
-      const data = await resp.json();
       if (!data.success) throw new Error(data.error || '検索に失敗しました');
       if (searchKind === 'tracks') setTracks(data.tracks || []);
       else if (searchKind === 'users') setUsers(data.users || []);
@@ -125,8 +168,16 @@ export const SoundCloakTool: React.FC = () => {
 
       const resp = await fetch(`/api/tools/soundcloak/download?${params.toString()}`);
       if (!resp.ok) {
-        const errData = await resp.json().catch(() => null);
-        throw new Error(errData?.error || `ダウンロードに失敗しました (HTTP ${resp.status})`);
+        const errText = await resp.text().catch(() => '');
+        let errMsg = '';
+        if (errText) {
+          try {
+            errMsg = JSON.parse(errText)?.error || '';
+          } catch {
+            errMsg = '';
+          }
+        }
+        throw new Error(errMsg || `ダウンロードに失敗しました (HTTP ${resp.status})`);
       }
 
       const blob = await resp.blob();
@@ -171,8 +222,10 @@ export const SoundCloakTool: React.FC = () => {
       if (track.transcodingProtocol) params.set('protocol', track.transcodingProtocol);
       if (track.id) params.set('id', track.id);
 
-      const resp = await fetch(`/api/tools/soundcloak/stream?${params.toString()}`);
-      const data = await resp.json();
+      const data = await fetchJsonSafe(
+        `/api/tools/soundcloak/stream?${params.toString()}`,
+        'ストリームを解決できませんでした'
+      );
       if (!data.success || !data.playUrl) {
         throw new Error(data.error || 'ストリームを解決できませんでした');
       }

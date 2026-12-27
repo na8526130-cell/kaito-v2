@@ -350,6 +350,8 @@ interface ProxyAppSpec {
   refererOrigin?: string;
   adCleanMode?: 'mangarw';
   isMangaBase64?: boolean;
+  preferDirectImages?: boolean;
+  defaultRelPath?: string;
 }
 
 const PROXY_APPS: ProxyAppSpec[] = [
@@ -361,14 +363,17 @@ const PROXY_APPS: ProxyAppSpec[] = [
     refererOrigin: 'https://mangarw.com',
     adCleanMode: 'mangarw',
     isMangaBase64: true,
+    preferDirectImages: true,
   },
   {
     slug: 'momonga',
     label: 'Momon-ga',
-    origins: ['https://momonga-km.com'],
-    hostPattern: /https?:\/\/(?:[a-z0-9.-]*\.)?momonga-km\.com/gi,
-    refererOrigin: 'https://momonga-km.com',
+    origins: ['https://momon-ga.la'],
+    hostPattern: /https?:\/\/(?:[a-z0-9.-]*\.)?momon-ga\.la/gi,
+    refererOrigin: 'https://momon-ga.la',
     isMangaBase64: true,
+    preferDirectImages: true,
+    defaultRelPath: 'cartoonist/%E3%82%82%E3%82%82%E3%82%93%E3%81%8C/',
   },
   {
     slug: 'garticphone',
@@ -422,7 +427,17 @@ async function fetchImageAsBase64DataUri(
       }
       const buf = Buffer.from(await resp.arrayBuffer());
       if (buf.length === 0 || buf.length > MAX_MANGA_IMAGE_BYTES) return null;
-      return `data:${rawCt};base64,${buf.toString('base64')}`;
+      let detectedCt = rawCt;
+      if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        detectedCt = 'image/jpeg';
+      } else if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        detectedCt = 'image/png';
+      } else if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+        detectedCt = 'image/webp';
+      } else if (buf.length >= 6 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')) {
+        detectedCt = 'image/gif';
+      }
+      return `data:${detectedCt};base64,${buf.toString('base64')}`;
     } catch {
       return null;
     }
@@ -482,7 +497,8 @@ async function inlineMangaImagesAsBase64(
   slug: string,
   originBase: string,
   referer: string,
-  userAgent?: string
+  userAgent?: string,
+  preferCompact = true
 ): Promise<string> {
   const mountBase = `/api/tools-app/${slug}/`;
   const imgTags = [...html.matchAll(/<img\b[^>]*>/gi)];
@@ -513,9 +529,9 @@ async function inlineMangaImagesAsBase64(
     }
 
     resolvedUrls.push({ index: i, rawTag: tag, absUrl });
-    // Inline first 6 above-the-fold images synchronously so HTML responds fast (<1s)
-    // while every remaining image converts cleanly to Base64 via IntersectionObserver
-    if (absUrl && !seen.has(absUrl) && uniqueUrls.length < 6) {
+    // Inline first 4 above-the-fold images synchronously so HTML responds fast (<1s)
+    // while every remaining image converts cleanly to Base64 via prioritized IntersectionObserver
+    if (absUrl && !seen.has(absUrl) && uniqueUrls.length < 4) {
       seen.add(absUrl);
       uniqueUrls.push(absUrl);
     }
@@ -524,7 +540,7 @@ async function inlineMangaImagesAsBase64(
   const resolvedMap = new Map<string, string>();
   await Promise.allSettled(
     uniqueUrls.map(async (u) => {
-      const dataUri = await fetchImageAsBase64DataUri(u, referer, userAgent, 3500, true);
+      const dataUri = await fetchImageAsBase64DataUri(u, referer, userAgent, 3500, preferCompact);
       if (dataUri) resolvedMap.set(u, dataUri);
     })
   );
@@ -559,6 +575,7 @@ async function inlineMangaImagesAsBase64(
       const b64 = resolvedMap.get(absUrl);
       if (b64) {
         nextTag = setHtmlAttr(nextTag, 'src', b64);
+        nextTag = setHtmlAttr(nextTag, 'data-b64-loaded', '1');
       } else {
         nextTag = setHtmlAttr(nextTag, 'src', BLANK_GIF_B64);
         nextTag = setHtmlAttr(nextTag, 'data-b64-src', `${mountBase}_img_b64_/?url=${encodeURIComponent(absUrl)}`);
@@ -595,6 +612,23 @@ function buildMangaBase64ClientSnippet(slug: string, upstreamOrigin: string, adC
   a[href*="adexchangerapid"], a[href*="university"], a[href*="adsgateway"] {
     display: none !important;
     pointer-events: none !important;
+  }
+  .page-container {
+    min-height: 160px !important;
+  }
+  .page-container.is-loaded {
+    background: none !important;
+    min-height: auto !important;
+    animation: none !important;
+  }
+  .page-container .page-img[data-b64-loaded="1"],
+  .page-container.is-loaded .page-img {
+    opacity: 1 !important;
+    visibility: visible !important;
+  }
+  .page-container .page-img[data-b64-src] {
+    opacity: 0 !important;
+    min-height: 160px !important;
   }
 </style>`
     : '';
@@ -654,48 +688,72 @@ function buildMangaBase64ClientSnippet(slug: string, upstreamOrigin: string, adC
       return UPSTREAM + (cand.startsWith('/') ? cand : '/' + cand);
     }
 
+    function markLoaded(img) {
+      if (!img) return;
+      img.setAttribute('data-b64-loaded', '1');
+      img.classList.remove('opacity-0', 'lazy', 'lazyload');
+      var p = img.closest && img.closest('.page-container');
+      if (p) p.classList.add('is-loaded');
+    }
+
     function pump() {
-      while (active < 6 && queue.length > 0) {
+      while (active < 4 && queue.length > 0) {
         var job = queue.shift();
         active++;
-        fetch(job.apiUrl)
-          .then(function(r){ return r.ok ? r.json() : null; })
-          .then(function(d){
-            if (d && d.dataUri) {
-              job.img.setAttribute('src', d.dataUri);
-              job.img.removeAttribute('srcset');
-              job.img.removeAttribute('data-b64-src');
-              job.img.classList.remove('opacity-0', 'lazy', 'lazyload');
-              var p = job.img.closest && job.img.closest('.page-container');
-              if (p) p.classList.add('is-loaded');
-            }
-          })
-          .catch(function(){})
-          .finally(function(){
-            active--;
-            pump();
-          });
+        (function(curJob) {
+          fetch(curJob.apiUrl)
+            .then(function(r){ return r.ok ? r.json() : null; })
+            .then(function(d){
+              if (d && d.dataUri) {
+                curJob.img.setAttribute('src', d.dataUri);
+                curJob.img.removeAttribute('srcset');
+                curJob.img.removeAttribute('data-b64-src');
+                markLoaded(curJob.img);
+                return;
+              }
+              throw new Error('empty');
+            })
+            .catch(function(){
+              if ((curJob.retries || 0) < 2) {
+                curJob.retries = (curJob.retries || 0) + 1;
+                setTimeout(function() {
+                  queue.unshift(curJob);
+                  pump();
+                }, curJob.retries === 1 ? 450 : 1200);
+              }
+            })
+            .finally(function(){
+              active--;
+              pump();
+            });
+        })(job);
       }
     }
 
     function enqueueImg(img, highPriority) {
       if (!img || seen.has(img)) return;
+      var curSrc = img.getAttribute('src') || '';
+      if (img.getAttribute('data-b64-loaded') === '1' || (curSrc.startsWith('data:image/') && !img.getAttribute('data-b64-src'))) {
+        seen.add(img);
+        markLoaded(img);
+        return;
+      }
       var preset = img.getAttribute('data-b64-src');
       if (preset) {
         seen.add(img);
-        if (highPriority) queue.unshift({ img: img, apiUrl: preset });
-        else queue.push({ img: img, apiUrl: preset });
+        var presetJob = { img: img, apiUrl: preset, retries: 0 };
+        if (highPriority) queue.unshift(presetJob);
+        else queue.push(presetJob);
         pump();
         return;
       }
-      var curSrc = img.getAttribute('src') || '';
       var cand = img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('data-lazy-src') || curSrc;
       if (!cand || cand.startsWith('data:')) return;
       if (cand.indexOf('/_img_b64_/') !== -1) return;
       seen.add(img);
       var absUrl = toUpstreamUrl(cand);
       img.classList.remove('opacity-0', 'lazy', 'lazyload');
-      var job = { img: img, apiUrl: ENDPOINT + encodeURIComponent(absUrl) };
+      var job = { img: img, apiUrl: ENDPOINT + encodeURIComponent(absUrl), retries: 0 };
       if (highPriority) queue.unshift(job);
       else queue.push(job);
       pump();
@@ -710,23 +768,45 @@ function buildMangaBase64ClientSnippet(slug: string, upstreamOrigin: string, adC
             enqueueImg(entry.target, true);
           }
         });
-      }, { rootMargin: '900px 0px' });
+      }, { rootMargin: '1400px 0px' });
     }
 
     function scanAll() {
       setupObserver();
       var imgs = document.querySelectorAll('img');
       imgs.forEach(function(img, idx) {
-        if (seen.has(img)) return;
-        if (io && idx >= 10) {
-          io.observe(img);
+        if (img.getAttribute('data-b64-loaded') === '1') {
+          markLoaded(img);
+          return;
         }
-        enqueueImg(img, idx < 10);
+        if (seen.has(img)) return;
+        if (io && idx >= 8) {
+          io.observe(img);
+          return;
+        }
+        enqueueImg(img, idx < 8);
       });
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scanAll);
     else scanAll();
+
+    // Scroll fallback in case IntersectionObserver misses rapid scrolling inside iOS iframe
+    var scrollTimer = null;
+    window.addEventListener('scroll', function() {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(function() {
+        var imgs = document.querySelectorAll('img[data-b64-src]');
+        var vh = window.innerHeight || 800;
+        imgs.forEach(function(img) {
+          if (seen.has(img)) return;
+          var r = img.getBoundingClientRect();
+          if (r.top < vh + 1400 && r.bottom > -400) {
+            enqueueImg(img, true);
+          }
+        });
+      }, 120);
+    }, { passive: true });
 
     new MutationObserver(function() { scanAll(); }).observe(document.documentElement, {
       childList: true,
@@ -777,7 +857,13 @@ function registerProxyApp(app: Express, spec: ProxyAppSpec) {
       if (!rawImg) return res.status(400).json({ error: 'Missing url' });
       try {
         const referer = spec.refererOrigin ? `${spec.refererOrigin}/` : `${spec.origins[0]}/`;
-        const dataUri = await fetchImageAsBase64DataUri(rawImg, referer, req.get('user-agent'), 9000);
+        const dataUri = await fetchImageAsBase64DataUri(
+          rawImg,
+          referer,
+          req.get('user-agent'),
+          9000,
+          !spec.preferDirectImages
+        );
         if (!dataUri) return res.status(502).json({ error: 'Image unavailable' });
         res.setHeader('Cache-Control', 'public, max-age=86400');
         return res.json({ dataUri });
@@ -837,6 +923,9 @@ function registerProxyApp(app: Express, spec: ProxyAppSpec) {
         relPath = sanitizeToolRelPath(req.params[0] || '');
       } catch {
         return res.status(400).send('Invalid path');
+      }
+      if (!relPath && spec.defaultRelPath) {
+        relPath = spec.defaultRelPath;
       }
 
       // Preserve query string except internal `mirror`
@@ -940,7 +1029,8 @@ function registerProxyApp(app: Express, spec: ProxyAppSpec) {
                 spec.slug,
                 safeOrigin.origin,
                 imgReferer,
-                req.get('user-agent')
+                req.get('user-agent'),
+                !spec.preferDirectImages
               );
             }
             const isFullDoc = /<(?:!doctype|html|head|body)\b/i.test(html);

@@ -4,13 +4,15 @@ import KaitoNicoApp from './nico/KaitoNicoApp';
 import IptvApp from './IptvApp';
 import KaitoMusicApp from './gmusic/App';
 import KaitoAbemaApp from './abema/App';
+import KaitoDownloaderApp from './downloader/App';
 
 export type ActiveService =
   | 'kaito-tube'
   | 'kaito-nico'
   | 'iptv'
   | 'kaito-music'
-  | 'kaito-abema';
+  | 'kaito-abema'
+  | 'kaito-downloader';
 
 export default function App() {
   const [activeApp, setActiveApp] = useState<ActiveService>('kaito-tube');
@@ -26,6 +28,9 @@ export default function App() {
   }
   if (activeApp === 'kaito-abema') {
     return <KaitoAbemaApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
+  }
+  if (activeApp === 'kaito-downloader') {
+    return <KaitoDownloaderApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
   }
   return <KaitoTubeApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
 }

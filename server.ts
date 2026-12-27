@@ -12,6 +12,8 @@ import dotenv from 'dotenv';
 import { createApiApp } from './api-app.js';
 import { createApp as mountGmusicApp } from './gmusic-server.js';
 import { registerAbemaRoutes } from './abema-server.js';
+import { registerDownloaderRoutes } from './downloader-server.js';
+import { registerScramjetRoutes } from './src/gmusic/server/tools/scramjetRoutes.js';
 
 dotenv.config();
 
@@ -1286,7 +1288,7 @@ app.post('/api/extract', async (req: Request, res: Response) => {
     const platform = detectPlatformFromUrl(parsedUrl.href);
     if (!platform) {
       res.status(400).json({
-        error: 'YouTube・InstagramのURLのみ対応しています。',
+        error: 'YouTubeまたはInstagramのURLのみ対応しています。',
       });
       return;
     }
@@ -1604,6 +1606,20 @@ async function startServer() {
     registerAbemaRoutes(app);
   } catch (err) {
     console.error('[Server] Failed to mount kaito-abema backend:', err);
+  }
+
+  // Mount kaito-downloader backend under /api/dl-yt/*
+  try {
+    registerDownloaderRoutes(app);
+  } catch (err) {
+    console.error('[Server] Failed to mount kaito-downloader backend:', err);
+  }
+
+  // Mount Scramjet proxy assets, SW shell, and /wisp/ router for non-GAS manga browsing
+  try {
+    registerScramjetRoutes(app, server);
+  } catch (err) {
+    console.error('[Server] Failed to mount Scramjet routes:', err);
   }
 
   // Mount kaito-music backend & WebSocket server

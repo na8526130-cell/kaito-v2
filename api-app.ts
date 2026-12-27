@@ -1028,7 +1028,8 @@ export function createApiApp(): express.Express {
     const qNum = Math.min(2160, Math.max(144, parseInt(String(quality), 10) || 720));
     const cacheKey = `${targetUrl}::${audioOnly ? 'audio' : qNum}`;
     const cached = freemakeStreamCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < 1000 * 60 * 15) {
+    const ttlMs = 1000 * 60 * 15;
+    if (cached && Date.now() - cached.timestamp < ttlMs) {
       return cached;
     }
 
