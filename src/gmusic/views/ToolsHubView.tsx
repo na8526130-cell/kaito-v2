@@ -18,6 +18,7 @@ import { SoundCloakTool } from '../components/tools/SoundCloakTool';
 import { NikonikoTool } from '../components/tools/NikonikoTool';
 import { KaitoTubeTool } from '../components/tools/KaitoTubeTool';
 import { EmbeddedToolFrame } from '../components/tools/EmbeddedToolFrame';
+import { CloudMoonDaTool } from '../components/tools/CloudMoonDaTool';
 
 export const ToolsHubView: React.FC = () => {
   const { navigateTo } = usePlayer();
@@ -157,6 +158,8 @@ export const ToolsHubView: React.FC = () => {
           <NikonikoTool />
         ) : activeTool.id === 'kaitotube' ? (
           <KaitoTubeTool />
+        ) : activeTool.id === 'cloudmoonda' ? (
+          <CloudMoonDaTool />
         ) : (
           <EmbeddedToolFrame tool={activeTool} />
         )}

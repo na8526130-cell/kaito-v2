@@ -1,10 +1,5 @@
-import { useState } from 'react';
-import KaitoTubeApp from './KaitoTubeApp';
-import KaitoNicoApp from './nico/KaitoNicoApp';
-import IptvApp from './IptvApp';
-import KaitoMusicApp from './gmusic/App';
-import KaitoAbemaApp from './abema/App';
-import KaitoDownloaderApp from './downloader/App';
+import KaitoOsApp from './os/KaitoOsApp';
+import { isGasRuntime } from './utils/runtime';
 
 export type ActiveService =
   | 'kaito-tube'
@@ -12,25 +7,14 @@ export type ActiveService =
   | 'iptv'
   | 'kaito-music'
   | 'kaito-abema'
-  | 'kaito-downloader';
+  | 'kaito-downloader'
+  | 'kaito-bili'
+  | 'kaito-instagram'
+  | 'kaito-unblock'
+  | 'kaito-line';
+
+export { isGasRuntime };
 
 export default function App() {
-  const [activeApp, setActiveApp] = useState<ActiveService>('kaito-tube');
-
-  if (activeApp === 'kaito-nico') {
-    return <KaitoNicoApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
-  }
-  if (activeApp === 'iptv') {
-    return <IptvApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
-  }
-  if (activeApp === 'kaito-music') {
-    return <KaitoMusicApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
-  }
-  if (activeApp === 'kaito-abema') {
-    return <KaitoAbemaApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
-  }
-  if (activeApp === 'kaito-downloader') {
-    return <KaitoDownloaderApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
-  }
-  return <KaitoTubeApp activeApp={activeApp} onSwitchApp={setActiveApp} />;
+  return <KaitoOsApp />;
 }

@@ -24,6 +24,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import LiquidGlassVideoControls from './components/LiquidGlassVideoControls';
 
 function readBoolSetting(key: string, defaultVal: boolean): boolean {
   try {
@@ -1697,8 +1698,8 @@ const Base64Img: React.FC<{
 };
 
 interface KaitoTubeAppProps {
-  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader';
-  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader') => void;
+  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line';
+  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line') => void;
 }
 
 export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
@@ -1748,6 +1749,9 @@ export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
     readBoolSetting('kt_auto_next', true)
   );
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const [isTheaterMode, setIsTheaterMode] = useState<boolean>(false);
+  const [isPseudoFs, setIsPseudoFs] = useState<boolean>(false);
 
   // Live Chat state
   const [liveChatMeta, setLiveChatMeta] = useState<LiveChatMeta | null>(null);
@@ -1988,36 +1992,33 @@ export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
 
   const fetchSingleUrlBase64 = useCallback(
     async (url: string): Promise<string> => {
+      // 1. Primary: same-origin server-side Base64 proxy (cached, bypasses blocked ytimg.com)
       try {
-        const res = await bridgeFetch(url, 'GET', null, 12000, true);
-        const dataUrl = String(res?.dataUrl || '');
-        if (dataUrl.startsWith('data:image/')) return dataUrl;
-      } catch {
-        // try direct CORS fetch from window as backup
-      }
-      try {
-        const r = await fetch(url, {
-          mode: 'cors',
-          credentials: 'omit',
-          cache: 'no-store',
-          referrerPolicy: 'no-referrer',
-        });
-        if (r.ok) {
-          const ab = await r.arrayBuffer();
-          const dataUrl = arrayBufferToBase64DataUrl(ab, r.headers.get('content-type'));
-          if (dataUrl.startsWith('data:image/')) return dataUrl;
+        const proxyRes = await fetch(`/api/thumb-base64?url=${encodeURIComponent(url)}`);
+        if (proxyRes.ok) {
+          const proxyJson = await proxyRes.json();
+          const proxyDataUrl = String(proxyJson?.dataUrl || '');
+          if (proxyDataUrl.startsWith('data:image/')) return proxyDataUrl;
         }
       } catch {
-        // fallback to same-origin backend Base64 proxy
+        // fallback to alternate Base64 proxy endpoint
       }
-      const proxyRes = await fetch(`/api/thumb-base64?url=${encodeURIComponent(url)}`);
-      if (!proxyRes.ok) throw new Error(`HTTP ${proxyRes.status}`);
-      const proxyJson = await proxyRes.json();
-      const proxyDataUrl = String(proxyJson?.dataUrl || '');
-      if (!proxyDataUrl.startsWith('data:image/')) {
-        throw new Error('Invalid base64 image');
+      // 2. Alternate server Base64 proxy
+      try {
+        const altRes = await fetch(`/api/proxy/image-base64?u=${encodeURIComponent(url)}`);
+        if (altRes.ok) {
+          const altJson = await altRes.json();
+          const altDataUrl = String(altJson?.dataUrl || '');
+          if (altDataUrl.startsWith('data:image/')) return altDataUrl;
+        }
+      } catch {
+        // fallback to iframe bridge (for GAS/offline bridge environments)
       }
-      return proxyDataUrl;
+      // 3. Bridge Base64 fetch fallback
+      const res = await bridgeFetch(url, 'GET', null, 12000, true);
+      const dataUrl = String(res?.dataUrl || '');
+      if (dataUrl.startsWith('data:image/')) return dataUrl;
+      throw new Error('Invalid base64 image');
     },
     [bridgeFetch]
   );
@@ -4253,20 +4254,6 @@ export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
               </span>
             </button>
 
-            <select
-              aria-label="サービス切り替え"
-              value={activeApp}
-              onChange={(e) => onSwitchApp(e.target.value as 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader')}
-              className="h-9 px-2.5 rounded-lg bg-[#18202c] hover:bg-[#273245] border border-white/[0.12] text-xs sm:text-[13px] font-bold text-[#f1f5f9] outline-none cursor-pointer shrink-0 transition-colors"
-            >
-              <option value="kaito-tube" className="bg-[#18202c]">海斗tube</option>
-              <option value="kaito-nico" className="bg-[#18202c]">kaito-nico</option>
-              <option value="iptv" className="bg-[#18202c]">IPTV</option>
-              <option value="kaito-music" className="bg-[#18202c]">kaito-music</option>
-              <option value="kaito-abema" className="bg-[#18202c]">kaito-abema</option>
-              <option value="kaito-downloader" className="bg-[#18202c]">海斗ダウンローダー</option>
-            </select>
-
             <form
               onSubmit={handleSearchSubmit}
               className="flex-1 flex items-center bg-[#18202c] border border-white/[0.08] focus-within:border-[#ff7b1c] rounded-full h-10 pl-3.5 pr-1 min-w-0 transition-colors"
@@ -5019,16 +5006,24 @@ export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
           </div>
         ) : (
           /* Watch View */
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
-            <div>
+          <div className={isTheaterMode ? 'flex flex-col gap-5' : 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start'}>
+            <div className="min-w-0 w-full">
               {/* Video / Audio Player Box */}
-              <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-white/[0.08]">
+              <div
+                ref={playerContainerRef}
+                className={
+                  isPseudoFs
+                    ? 'fixed inset-0 z-[120] flex h-dvh w-screen items-center justify-center bg-black'
+                    : `relative w-full aspect-video bg-black rounded-2xl overflow-hidden border border-white/[0.10] shadow-[0_12px_40px_rgba(0,0,0,0.45)] ${
+                        isTheaterMode ? 'max-h-[72dvh]' : ''
+                      }`
+                }
+              >
                 <video
                   ref={videoRef}
-                  controls
                   autoPlay={autoPlayOnLoad}
                   playsInline
-                  className={streamMode === 'audio' ? 'hidden' : 'w-full h-full bg-black block'}
+                  className={streamMode === 'audio' ? 'hidden' : 'w-full h-full object-contain bg-black block'}
                   onPlay={() => {
                     shouldAutoStartRef.current = true;
                     applyGoogleMediaSession();
@@ -5194,6 +5189,59 @@ export default function App({ activeApp, onSwitchApp }: KaitoTubeAppProps) {
                     }}
                   />
                 </div>
+
+                {/* Liquid Glass Video Controls Overlay */}
+                <LiquidGlassVideoControls
+                  containerRef={playerContainerRef}
+                  videoRef={videoRef}
+                  title={watchTitle}
+                  isAudioMode={streamMode === 'audio'}
+                  isTheater={isTheaterMode}
+                  onToggleTheater={() => setIsTheaterMode((v) => !v)}
+                  isPseudoFs={isPseudoFs}
+                  onSetPseudoFs={setIsPseudoFs}
+                  formats={currentFormats.map((f) => ({
+                    label: f.label,
+                    height: f.height,
+                    hasSeparateAudio: Boolean(f.audioUrl),
+                  }))}
+                  selectedQualIdx={selectedQualIdx}
+                  onSelectQualIdx={setSelectedQualIdx}
+                  streamMode={streamMode}
+                  onSwitchStreamMode={handleModeSwitch}
+                  hasPlaylistQueue={Boolean(activePlaylistId && playlistQueue.length > 0)}
+                  onPrev={() => playPlaylistOffset(-1)}
+                  onNext={() => playPlaylistOffset(1)}
+                  onReload={() => {
+                    if (!videoId) return;
+                    openWatch(
+                      videoId,
+                      false,
+                      activePlaylistId
+                        ? {
+                            playlistId: activePlaylistId,
+                            initialQueue: playlistQueue,
+                            queueTitle: playlistQueueTitle,
+                            preferredMode: streamMode,
+                          }
+                        : undefined,
+                    );
+                  }}
+                  onShare={async () => {
+                    const shareUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+                    try {
+                      await navigator.clipboard.writeText(shareUrl);
+                      showToast('動画URLをコピーしました');
+                    } catch {
+                      showToast(shareUrl);
+                    }
+                  }}
+                  onToggleQueue={
+                    activePlaylistId && playlistQueue.length > 0
+                      ? () => openPlaylist(activePlaylistId, true)
+                      : undefined
+                  }
+                />
               </div>
 
               {/* Stream Switcher Buttons */}

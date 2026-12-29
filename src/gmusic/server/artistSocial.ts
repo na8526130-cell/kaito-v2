@@ -1,4 +1,4 @@
-import { kvCache } from './kvCache.js';
+import { kvCache } from './kvCache.ts';
 
 export interface ArtistSocialLinks {
   xHandle?: string;

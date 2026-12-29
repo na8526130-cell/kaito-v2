@@ -34,8 +34,8 @@ interface IptvChannel {
 }
 
 interface IptvAppProps {
-  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader';
-  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader') => void;
+  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line';
+  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line') => void;
 }
 
 const logoDataUrlCache = new Map<string, string>();
@@ -360,20 +360,6 @@ export default function IptvApp({ activeApp, onSwitchApp }: IptvAppProps) {
             IPTV
           </span>
         </div>
-
-        <select
-          aria-label="サービス切り替え"
-          value={activeApp}
-          onChange={(e) => onSwitchApp(e.target.value as 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader')}
-          className="h-9 px-2.5 rounded-lg bg-[#18202c] hover:bg-[#273245] border border-white/[0.12] text-xs sm:text-[13px] font-bold text-[#f1f5f9] outline-none cursor-pointer shrink-0 transition-colors"
-        >
-          <option value="kaito-tube" className="bg-[#18202c]">海斗tube</option>
-          <option value="kaito-nico" className="bg-[#18202c]">kaito-nico</option>
-          <option value="iptv" className="bg-[#18202c]">IPTV</option>
-          <option value="kaito-music" className="bg-[#18202c]">kaito-music</option>
-          <option value="kaito-abema" className="bg-[#18202c]">kaito-abema</option>
-          <option value="kaito-downloader" className="bg-[#18202c]">海斗ダウンローダー</option>
-        </select>
 
         {/* Country Selector (Defaults to Japan) */}
         <div className="flex items-center gap-1.5 ml-auto min-w-0">

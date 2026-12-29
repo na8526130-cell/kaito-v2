@@ -1,11 +1,14 @@
 import type { Express, Request, Response } from 'express';
 import express from 'express';
+import fs from 'node:fs';
 import type http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { baremuxPath } from '@mercuryworkshop/bare-mux/node';
 import { scramjetPath } from '@mercuryworkshop/scramjet/path';
+import { controllerPath } from '@mercuryworkshop/scramjet-controller/path';
 import { server as wisp } from '@mercuryworkshop/wisp-js/server';
+import { AD_DOMAIN_REGEXES } from '../../../cloudmoonda/adblockRules.js';
 
 const require = createRequire(import.meta.url);
 
@@ -24,8 +27,24 @@ function resolveLibcurlPath(): string {
   }
 }
 
+function resolveEpoxyPath(): string {
+  try {
+    const entry = require.resolve('@mercuryworkshop/epoxy-transport');
+    return path.dirname(entry);
+  } catch {
+    return path.resolve(
+      process.cwd(),
+      'node_modules',
+      '@mercuryworkshop',
+      'epoxy-transport',
+      'dist'
+    );
+  }
+}
+
 function configureWispSafety(): void {
   // Restrict Wisp proxy strictly to public HTTP/HTTPS destinations (no loopback, private, or raw IPs)
+  // and block ad/tracker domains for cloudmoonda and proxied sites.
   wisp.options.allow_udp_streams = false;
   wisp.options.allow_tcp_streams = true;
   wisp.options.allow_direct_ip = false;
@@ -40,9 +59,12 @@ function configureWispSafety(): void {
     /\.local$/i,
     /\.internal$/i,
     /^metadata(\.google\.internal)?$/i,
+    ...AD_DOMAIN_REGEXES,
   ];
   wisp.options.stream_limit_per_host = 64;
   wisp.options.stream_limit_total = 256;
+  wisp.options.parse_real_ip = true;
+  wisp.options.wisp_version = 2;
 }
 
 function isAllowedWispOrigin(req: http.IncomingMessage): boolean {
@@ -577,15 +599,104 @@ export default LibcurlCompatClient;
 export function registerScramjetRoutes(app: Express, server: http.Server): void {
   configureWispSafety();
   const libcurlPath = resolveLibcurlPath();
+  const epoxyPath = resolveEpoxyPath();
+  const isProd = process.env.NODE_ENV === 'production';
+  const scramV1Path = path.resolve(process.cwd(), 'public', 'scram-v1');
 
   const applyCorpHeader = (_req: Request, res: Response, next: () => void) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     next();
   };
 
-  app.use('/scram', applyCorpHeader, express.static(scramjetPath, { maxAge: '1d' }));
+  // Scramjet v1.1.0 isolated assets for manga tools (MangaRW / Momon-ga)
+  app.use('/scram', applyCorpHeader, express.static(scramV1Path, { maxAge: '1d' }));
   app.use('/baremux', applyCorpHeader, express.static(baremuxPath, { maxAge: '1d' }));
   app.use('/libcurl', applyCorpHeader, express.static(libcurlPath, { maxAge: '1d' }));
+  app.use(
+    '/epoxy',
+    applyCorpHeader,
+    express.static(epoxyPath, {
+      maxAge: isProd ? '1d' : 0,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.wasm')) {
+          res.setHeader('Content-Type', 'application/wasm');
+        }
+      },
+    })
+  );
+
+  // Scramjet v2 + Scramjet Controller isolated assets for cloudmoonda
+  app.use(
+    '/cm-scramjet',
+    applyCorpHeader,
+    express.static(scramjetPath, {
+      maxAge: isProd ? '1d' : 0,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.wasm')) {
+          res.setHeader('Content-Type', 'application/wasm');
+        }
+      },
+    })
+  );
+  app.use(
+    '/cm-controller',
+    applyCorpHeader,
+    express.static(controllerPath, {
+      maxAge: isProd ? '1d' : 0,
+    })
+  );
+
+  const cmSwPath = isProd
+    ? path.resolve(process.cwd(), 'dist', 'cm-sw.js')
+    : path.resolve(process.cwd(), 'public', 'cm-sw.js');
+  app.get('/cm-sw.js', (_req: Request, res: Response) => {
+    const fallbackSw = path.resolve(process.cwd(), 'public', 'cm-sw.js');
+    const targetSw = fs.existsSync(cmSwPath) ? cmSwPath : fallbackSw;
+    if (!fs.existsSync(targetSw)) {
+      res.status(404).type('text/plain').send('Service worker not found');
+      return;
+    }
+    res.setHeader('Service-Worker-Allowed', '/~/sj/');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(targetSw);
+  });
+
+  app.get(['/cloudmoonda', '/cloudmoonda/'], (_req: Request, res: Response) => {
+    if (isProd) {
+      const htmlPath = path.resolve(process.cwd(), 'dist', 'cloudmoonda.html');
+      if (fs.existsSync(htmlPath)) {
+        res.sendFile(htmlPath);
+        return;
+      }
+    }
+    res.redirect(302, '/cloudmoonda.html');
+  });
+
+  app.use('/~/sj', (_req: Request, res: Response) => {
+    res.status(503).type('text/plain').send('Service worker is initializing. Please reload.');
+  });
+
+  // Scramjet v2 isolated Service Worker & prefix fallback for unblock browser
+  const unblockSwPath = isProd
+    ? path.resolve(process.cwd(), 'dist', 'unblock-sw.js')
+    : path.resolve(process.cwd(), 'public', 'unblock-sw.js');
+  app.get('/unblock-sw.js', (_req: Request, res: Response) => {
+    const fallbackSw = path.resolve(process.cwd(), 'public', 'unblock-sw.js');
+    const targetSw = fs.existsSync(unblockSwPath) ? unblockSwPath : fallbackSw;
+    if (!fs.existsSync(targetSw)) {
+      res.status(404).type('text/plain').send('Service worker not found');
+      return;
+    }
+    res.setHeader('Service-Worker-Allowed', '/~/ub/');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(targetSw);
+  });
+
+  app.use('/~/ub', (_req: Request, res: Response) => {
+    res.status(503).type('text/plain').send('Service worker is initializing. Please reload.');
+  });
 
   app.get('/scramjet/libcurl-shim.mjs', (_req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
@@ -615,14 +726,21 @@ export function registerScramjetRoutes(app: Express, server: http.Server): void 
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const reqPath = (req.url || '').split('?')[0];
+    const rawUrl = req.url || '';
+    const qIndex = rawUrl.indexOf('?');
+    const reqPath = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+    const query = qIndex === -1 ? '' : rawUrl.slice(qIndex);
     if (reqPath !== '/wisp' && !reqPath.startsWith('/wisp/')) {
       return;
     }
     if (!isAllowedWispOrigin(req)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
+    }
+    // Wisp server requires a trailing slash for the multiplexed protocol endpoint.
+    if (reqPath === '/wisp') {
+      req.url = '/wisp/' + query;
     }
     wisp.routeRequest(req, socket as any, head);
   });

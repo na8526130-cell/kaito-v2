@@ -1,0 +1,15 @@
+{
+  "name": "cloudmoon",
+  "short_name": "cloudmoon",
+  "start_url": "/cloudmoonda.html",
+  "display": "standalone",
+  "background_color": "#090C12",
+  "theme_color": "#090C12",
+  "icons": [
+    {
+      "src": "/cloudmoon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

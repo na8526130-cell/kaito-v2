@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from 'express';
-import { normalizeArtistName } from '../utils/artistNames.js';
-import { kvCache } from './kvCache.js';
+import { normalizeArtistName } from '../utils/artistNames.ts';
+import { kvCache } from './kvCache.ts';
 
 export interface ConnectDeviceRecord {
   deviceId: string;

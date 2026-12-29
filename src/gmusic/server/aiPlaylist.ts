@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import type { Innertube } from 'youtubei.js';
 import { GoogleGenAI, Type } from '@google/genai';
-import { normalizeArtistName } from '../utils/artistNames.js';
+import { normalizeArtistName } from '../utils/artistNames.ts';
 
 interface AiCuratedQueryItem {
   query: string;

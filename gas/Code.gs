@@ -1628,6 +1628,169 @@ function handleGmusicLyrics_(query) {
   return jsonRes_(200, outObj);
 }
 
+/* ---------- Real In-App Playback Counter & TOP 5 (ScriptProperties) ---------- */
+
+var GM_PLAY_STATS_KEY = 'gm_play_stats_v1';
+var GM_PLAY_STATS_MAX_ENTRIES = 60;
+var GM_PLAY_STATS_MAX_BYTES = 7500;
+
+function sanitizeHttpThumb_(rawUrl) {
+  var s = String(rawUrl || '').trim();
+  if (!s || s.length > 500) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
+}
+
+function readGmusicPlayStats_() {
+  var empty = { totalTracksPlayed: 0, trackPlays: {} };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(GM_PLAY_STATS_KEY);
+    if (!raw) return empty;
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    var plays = (parsed.trackPlays && typeof parsed.trackPlays === 'object') ? parsed.trackPlays : {};
+    return {
+      totalTracksPlayed: Number(parsed.totalTracksPlayed) || 0,
+      trackPlays: plays
+    };
+  } catch (e) {
+    return empty;
+  }
+}
+
+function compactGmusicPlayStats_(state) {
+  var plays = state.trackPlays || {};
+  var keys = Object.keys(plays);
+  var arr = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    var entry = plays[k];
+    if (!entry || !entry.videoId) continue;
+    arr.push(entry);
+  }
+  arr.sort(function (a, b) {
+    var diff = (Number(b.playCount) || 0) - (Number(a.playCount) || 0);
+    if (diff !== 0) return diff;
+    return String(b.lastPlayed || '').localeCompare(String(a.lastPlayed || ''));
+  });
+  var limit = Math.min(arr.length, GM_PLAY_STATS_MAX_ENTRIES);
+  var out = { totalTracksPlayed: Number(state.totalTracksPlayed) || 0, trackPlays: {} };
+  while (limit > 0) {
+    out.trackPlays = {};
+    for (var j = 0; j < limit; j++) {
+      var item = arr[j];
+      out.trackPlays[item.videoId] = item;
+    }
+    var serialized = JSON.stringify(out);
+    var byteLen = serialized.length;
+    try {
+      byteLen = Utilities.newBlob(serialized).getBytes().length;
+    } catch (e) {
+      byteLen = serialized.length * 3;
+    }
+    if (byteLen <= GM_PLAY_STATS_MAX_BYTES) break;
+    limit = Math.max(0, limit - (limit > 10 ? 5 : 1));
+  }
+  return out;
+}
+
+function handleGmusicPlaybackTelemetry_(body) {
+  var payload = {};
+  try {
+    payload = body ? JSON.parse(String(body)) : {};
+  } catch (e) {
+    return jsonRes_(400, { success: false, error: 'Invalid JSON' });
+  }
+  var videoId = (payload && typeof payload.videoId === 'string') ? payload.videoId.trim().slice(0, 120) : '';
+  if (!videoId || videoId === '__proto__' || videoId === 'constructor' || videoId === 'prototype') {
+    return jsonRes_(200, { success: false });
+  }
+  var title = (payload && typeof payload.title === 'string') ? payload.title.trim().slice(0, 160) : '';
+  var artist = (payload && typeof payload.artist === 'string') ? payload.artist.trim().slice(0, 120) : '';
+  var thumbnail = sanitizeHttpThumb_(payload && payload.thumbnail);
+  var nowIso = new Date().toISOString();
+
+  var lock = LockService.getScriptLock();
+  var gotLock = false;
+  try {
+    gotLock = lock.tryLock(5000);
+    var state = readGmusicPlayStats_();
+    state.totalTracksPlayed = (Number(state.totalTracksPlayed) || 0) + 1;
+    var existing = Object.prototype.hasOwnProperty.call(state.trackPlays, videoId)
+      ? state.trackPlays[videoId]
+      : null;
+    if (existing) {
+      existing.playCount = (Number(existing.playCount) || 0) + 1;
+      existing.lastPlayed = nowIso;
+      if (title) existing.title = title;
+      if (artist) existing.artist = artist;
+      if (thumbnail) existing.thumbnail = thumbnail;
+    } else {
+      state.trackPlays[videoId] = {
+        videoId: videoId,
+        title: title || videoId,
+        artist: artist || 'Unknown Artist',
+        thumbnail: thumbnail,
+        playCount: 1,
+        lastPlayed: nowIso
+      };
+    }
+    var compacted = compactGmusicPlayStats_(state);
+    PropertiesService.getScriptProperties().setProperty(GM_PLAY_STATS_KEY, JSON.stringify(compacted));
+    return jsonRes_(200, { success: true });
+  } catch (e) {
+    return jsonRes_(200, { success: false });
+  } finally {
+    if (gotLock) {
+      try { lock.releaseLock(); } catch (err) {}
+    }
+  }
+}
+
+function handleGmusicTop5_() {
+  var state = readGmusicPlayStats_();
+  var plays = state.trackPlays || {};
+  var keys = Object.keys(plays);
+  var entries = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    var t = plays[k];
+    if (t && t.videoId && (Number(t.playCount) || 0) > 0) {
+      entries.push(t);
+    }
+  }
+  entries.sort(function (a, b) {
+    var diff = (Number(b.playCount) || 0) - (Number(a.playCount) || 0);
+    if (diff !== 0) return diff;
+    return String(b.lastPlayed || '').localeCompare(String(a.lastPlayed || ''));
+  });
+  var top5 = [];
+  for (var j = 0; j < entries.length && j < 5; j++) {
+    var item = entries[j];
+    var count = Number(item.playCount) || 0;
+    top5.push({
+      id: item.videoId,
+      rank: j + 1,
+      title: item.title || item.videoId,
+      artist: item.artist || 'Unknown Artist',
+      thumbnail: sanitizeHttpThumb_(item.thumbnail),
+      playCount: count,
+      lastPlayed: item.lastPlayed || '',
+      metric: count + '回再生',
+      rankType: 'streaming'
+    });
+  }
+  return jsonRes_(200, {
+    source: '海斗music 再生数',
+    totalTracksPlayed: Number(state.totalTracksPlayed) || 0,
+    updatedAt: new Date().toISOString(),
+    items: top5
+  });
+}
+
 /* ---------- Main Router (called by google.script.run) ---------- */
 
 function apiRequest(reqUrl, method, headers, body) {
@@ -1639,6 +1802,12 @@ function apiRequest(reqUrl, method, headers, body) {
 
     if (pathname === '/api/health') {
       return jsonRes_(200, { ok: true, status: 'ok', runtime: 'gas' });
+    }
+    if (pathname === '/api/music/top5') {
+      return handleGmusicTop5_();
+    }
+    if (pathname === '/api/telemetry/playback' && String(method || '').toUpperCase() === 'POST') {
+      return handleGmusicPlaybackTelemetry_(body);
     }
     if (pathname === '/api/thumb-base64' || pathname === '/api/nico-base64') {
       return handleThumb_(query.url || '', true);

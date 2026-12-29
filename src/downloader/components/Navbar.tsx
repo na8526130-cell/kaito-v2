@@ -49,21 +49,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <p className="text-[11px] text-neutral-400 hidden lg:block whitespace-nowrap">YouTube 赤黒ダウンローダー (360p/720p/1080p/音声)</p>
               </div>
             </div>
-            {onSwitchApp && (
-              <select
-                aria-label="サービス切り替え"
-                value={activeApp}
-                onChange={(e) => onSwitchApp(e.target.value as ActiveService)}
-                className="h-8 px-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700/80 text-xs font-bold text-white outline-none cursor-pointer shrink-0 transition-colors"
-              >
-                <option value="kaito-tube" className="bg-neutral-900">海斗tube</option>
-                <option value="kaito-nico" className="bg-neutral-900">kaito-nico</option>
-                <option value="iptv" className="bg-neutral-900">IPTV</option>
-                <option value="kaito-music" className="bg-neutral-900">kaito-music</option>
-                <option value="kaito-abema" className="bg-neutral-900">kaito-abema</option>
-                <option value="kaito-downloader" className="bg-neutral-900">海斗ダウンローダー</option>
-              </select>
-            )}
           </div>
 
           {/* Navigation Links */}

@@ -39,8 +39,8 @@ interface ActiveDanmakuItem {
 }
 
 interface KaitoNicoAppProps {
-  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader';
-  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader') => void;
+  activeApp: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line';
+  onSwitchApp: (app: 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader' | 'kaito-bili' | 'kaito-instagram' | 'kaito-unblock' | 'kaito-line') => void;
 }
 
 export default function App({ activeApp, onSwitchApp }: KaitoNicoAppProps) {
@@ -3872,20 +3872,6 @@ export default function App({ activeApp, onSwitchApp }: KaitoNicoAppProps) {
             </svg>
             <span id="main-logo-text" className="zero-logo-text">kaito-nico</span>
           </button>
-
-          <select
-            aria-label="サービス切り替え"
-            value={activeApp}
-            onChange={(e) => onSwitchApp(e.target.value as 'kaito-tube' | 'kaito-nico' | 'iptv' | 'kaito-music' | 'kaito-abema' | 'kaito-downloader')}
-            className="zero-app-switch-select"
-          >
-            <option value="kaito-tube">海斗tube</option>
-            <option value="kaito-nico">kaito-nico</option>
-            <option value="iptv">IPTV</option>
-            <option value="kaito-music">kaito-music</option>
-            <option value="kaito-abema">kaito-abema</option>
-            <option value="kaito-downloader">海斗ダウンローダー</option>
-          </select>
         </div>
 
         <div className="zero-header-right">

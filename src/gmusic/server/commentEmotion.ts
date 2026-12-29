@@ -1,7 +1,7 @@
 import { Innertube } from 'youtubei.js';
 import { GoogleGenAI, Type } from '@google/genai';
-import { kvCache } from './kvCache.js';
-import { normalizeArtistName } from '../utils/artistNames.js';
+import { kvCache } from './kvCache.ts';
+import { normalizeArtistName } from '../utils/artistNames.ts';
 
 export type MoodId =
   | 'energy'

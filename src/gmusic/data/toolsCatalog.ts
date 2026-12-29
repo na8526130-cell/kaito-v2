@@ -7,6 +7,7 @@ export type ToolId =
   | 'choco-abema'
   | 'cloudmoon-web'
   | 'cloudmoon-io'
+  | 'cloudmoonda'
   | 'garticphone'
   | 'kankin'
   | 'aaaao'
@@ -111,6 +112,16 @@ export const TOOLS_CATALOG: ToolCatalogItem[] = [
       { label: 'English', path: '/api/tools-app/cloudmoon-io/en' },
     ],
     repoSlug: 'na8526130-cell/cloudmoonapp.github.io',
+  },
+  {
+    id: 'cloudmoonda',
+    name: 'cloudmoon',
+    shortName: 'cloudmoon',
+    category: 'games',
+    subtitle: 'cloudmoon',
+    mode: 'iframe',
+    mountPath: '/cloudmoonda.html',
+    repoSlug: 'na8526130-cell/cloudmoonda',
   },
   {
     id: 'garticphone',

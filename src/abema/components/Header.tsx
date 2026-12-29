@@ -48,21 +48,6 @@ export function Header({
           >
             kaito-abema
           </button>
-          {onSwitchApp && (
-            <select
-              aria-label="サービス切り替え"
-              value={activeApp}
-              onChange={(e) => onSwitchApp(e.target.value as ActiveService)}
-              className="h-8 px-2 rounded-lg bg-[#141414] hover:bg-[#1A1A1A] border border-[#2A2A2A] text-xs font-bold text-[#F5F5F5] outline-none cursor-pointer shrink-0 transition-colors"
-            >
-              <option value="kaito-tube" className="bg-[#141414]">海斗tube</option>
-              <option value="kaito-nico" className="bg-[#141414]">kaito-nico</option>
-              <option value="iptv" className="bg-[#141414]">IPTV</option>
-              <option value="kaito-music" className="bg-[#141414]">kaito-music</option>
-              <option value="kaito-abema" className="bg-[#141414]">kaito-abema</option>
-              <option value="kaito-downloader" className="bg-[#141414]">海斗ダウンローダー</option>
-            </select>
-          )}
         </div>
 
         {/* Right: Sleek dark search bar like Choco-Abema */}

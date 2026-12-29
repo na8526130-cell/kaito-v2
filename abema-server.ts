@@ -12,11 +12,11 @@ import {
   parseAbemaInput,
   parseM3u8Playlist,
   sanitizePlaybackLinks,
-} from './src/abema/shared/abemaParser.js';
+} from './src/abema/shared/abemaParser.ts';
 import {
   buildOpaqueStreamUrl,
   decodeRelayToken,
-} from './src/abema/shared/urlToken.js';
+} from './src/abema/shared/urlToken.ts';
 import type {
   AbemaChannel,
   AbemaSlot,
@@ -25,7 +25,7 @@ import type {
   HlsProbeResponse,
   VodSearchItem,
   VodSearchResponse,
-} from './src/abema/shared/types.js';
+} from './src/abema/shared/types.ts';
 import {
   isAllowedPreviewKeyUrl,
   isValidId,
@@ -33,7 +33,7 @@ import {
   safeFetchText,
   validateAllowedAbemaUrl,
   validateStreamProxyUrl,
-} from './abema-security.js';
+} from './abema-security.ts';
 
 const ABEMA_API_BASE = 'https://api.p-c3-e.abema-tv.com/v1';
 

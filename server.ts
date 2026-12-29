@@ -9,11 +9,14 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
-import { createApiApp } from './api-app.js';
-import { createApp as mountGmusicApp } from './gmusic-server.js';
-import { registerAbemaRoutes } from './abema-server.js';
-import { registerDownloaderRoutes } from './downloader-server.js';
-import { registerScramjetRoutes } from './src/gmusic/server/tools/scramjetRoutes.js';
+import { createApiApp } from './api-app.ts';
+import { createApp as mountGmusicApp } from './gmusic-server.ts';
+import { registerAbemaRoutes } from './abema-server.ts';
+import { registerDownloaderRoutes } from './downloader-server.ts';
+import { registerScramjetRoutes } from './src/gmusic/server/tools/scramjetRoutes.ts';
+import { registerBiliRoutes } from './bili-server.ts';
+import { registerLineRoutes } from './line-server.ts';
+import { registerOsRoutes } from './os-server.ts';
 
 dotenv.config();
 
@@ -683,6 +686,10 @@ function buildExtractedStream(info: any, sourceUrl: string, fallbackPlatform: Pl
 
 const app = express();
 app.disable('x-powered-by');
+app.use('/api/os/drop', express.json({ limit: '8mb' }));
+app.use('/api/os/apps/publish', express.json({ limit: '512kb' }));
+app.use('/api/os/drafts', express.json({ limit: '512kb' }));
+app.use('/api/os/paste', express.json({ limit: '256kb' }));
 app.use(express.json({ limit: '100kb' }));
 
 app.get('/api/health', async (_req: Request, res: Response) => {
@@ -1590,6 +1597,176 @@ app.get('/api/proxy/image-base64', async (req: Request, res: Response) => {
   }
 });
 
+// Instagram comments & replies endpoint (yt-dlp --write-comments with 5-min cache)
+interface IgCommentItem {
+  id: string;
+  author: string;
+  authorId: string;
+  text: string;
+  timestamp: number | null;
+  likeCount: number;
+  parentId: string;
+  replies: IgCommentItem[];
+}
+
+interface IgCommentsPayload {
+  ok: boolean;
+  url: string;
+  totalCount: number;
+  fetchedCount: number;
+  comments: IgCommentItem[];
+  note: string;
+}
+
+const igCommentsCache = new Map<string, { data: IgCommentsPayload; expiresAt: number }>();
+
+app.get('/api/instagram/comments', async (req: Request, res: Response) => {
+  const rawUrl = String(req.query.url || '').trim();
+  const forceRefresh = req.query.refresh === '1';
+  if (!rawUrl || detectPlatformFromUrl(rawUrl) !== 'instagram') {
+    res.status(400).json({ ok: false, error: '有効なInstagramのURLを指定してください。' });
+    return;
+  }
+
+  let canonicalUrl = rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('bad scheme');
+    }
+    const scMatch = parsed.pathname.match(/^\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]{5,30})/);
+    if (scMatch) {
+      canonicalUrl = `https://www.instagram.com/reel/${scMatch[1]}/`;
+    } else {
+      canonicalUrl = parsed.toString();
+    }
+  } catch {
+    res.status(400).json({ ok: false, error: 'URL形式が不正です。' });
+    return;
+  }
+
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = igCommentsCache.get(canonicalUrl);
+    if (cached && cached.expiresAt > now) {
+      res.json({ ...cached.data, cached: true });
+      return;
+    }
+  }
+
+  try {
+    const stdout = await runYtDlp(
+      [
+        '--dump-single-json',
+        '--skip-download',
+        '--no-warnings',
+        '--write-comments',
+        canonicalUrl,
+      ],
+      22000
+    );
+    const parsed = JSON.parse(stdout) as {
+      comment_count?: number;
+      comments?: Array<{
+        id?: string | number;
+        author?: string;
+        author_id?: string | number;
+        text?: string;
+        timestamp?: number;
+        like_count?: number;
+        parent?: string | number;
+      }>;
+    };
+
+    const rawComments = Array.isArray(parsed.comments) ? parsed.comments : [];
+    const byId = new Map<string, IgCommentItem>();
+    const topLevel: IgCommentItem[] = [];
+    const orphanReplies: IgCommentItem[] = [];
+
+    for (let i = 0; i < rawComments.length; i++) {
+      const c = rawComments[i];
+      const id = String(c.id || `c-${i}`);
+      const parentRaw = c.parent !== undefined && c.parent !== null ? String(c.parent) : '';
+      const parentId = parentRaw && parentRaw !== 'root' ? parentRaw : '';
+      const item: IgCommentItem = {
+        id,
+        author: String(c.author || 'instagram_user'),
+        authorId: String(c.author_id || ''),
+        text: String(c.text || '').trim(),
+        timestamp: typeof c.timestamp === 'number' && Number.isFinite(c.timestamp) ? c.timestamp : null,
+        likeCount: typeof c.like_count === 'number' && Number.isFinite(c.like_count) ? c.like_count : 0,
+        parentId,
+        replies: [],
+      };
+      if (!item.text) continue;
+      byId.set(id, item);
+      if (!parentId) {
+        topLevel.push(item);
+      } else {
+        orphanReplies.push(item);
+      }
+    }
+
+    // Group threaded replies under their parent comment
+    for (const reply of orphanReplies) {
+      const parent = byId.get(reply.parentId);
+      if (parent) {
+        parent.replies.push(reply);
+      } else {
+        topLevel.push(reply);
+      }
+    }
+
+    // Sort replies oldest-first inside each thread
+    for (const c of topLevel) {
+      if (c.replies.length > 1) {
+        c.replies.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      }
+    }
+
+    const totalCount =
+      typeof parsed.comment_count === 'number' && parsed.comment_count >= rawComments.length
+        ? parsed.comment_count
+        : rawComments.length;
+    const replyCount = orphanReplies.length;
+    const hasMoreRestricted = totalCount > rawComments.length;
+
+    const note =
+      rawComments.length === 0 && totalCount > 0
+        ? 'この投稿はInstagram側の制限により、未ログイン状態ではコメント本文を取得できませんでした。'
+        : hasMoreRestricted
+          ? replyCount === 0
+            ? `Instagram公開取得の上限により全${totalCount}件中${rawComments.length}件を表示しています（返信スレッドは未ログイン時非公開の場合があります）。`
+            : `全${totalCount}件中${rawComments.length}件を表示しています。`
+          : '';
+
+    const payload: IgCommentsPayload = {
+      ok: true,
+      url: canonicalUrl,
+      totalCount,
+      fetchedCount: rawComments.length,
+      comments: topLevel,
+      note,
+    };
+
+    if (igCommentsCache.size > 150) {
+      for (const [k, v] of igCommentsCache.entries()) {
+        if (v.expiresAt <= now) igCommentsCache.delete(k);
+      }
+    }
+    igCommentsCache.set(canonicalUrl, { data: payload, expiresAt: now + 5 * 60 * 1000 });
+    res.json(payload);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'コメント取得に失敗しました。';
+    res.status(502).json({
+      ok: false,
+      error: msg.includes('timed out')
+        ? 'コメント取得がタイムアウトしました。もう一度お試しください。'
+        : 'コメントを取得できませんでした（非公開投稿または一時的な制限の可能性があります）。',
+    });
+  }
+});
+
 async function startServer() {
   const server = http.createServer(app);
 
@@ -1613,6 +1790,27 @@ async function startServer() {
     registerDownloaderRoutes(app);
   } catch (err) {
     console.error('[Server] Failed to mount kaito-downloader backend:', err);
+  }
+
+  // Mount bilibili HLS Player backend under /api/bili/*
+  try {
+    registerBiliRoutes(app);
+  } catch (err) {
+    console.error('[Server] Failed to mount bilibili backend:', err);
+  }
+
+  // Mount LINE Web (@evex-dev/linejs) backend under /api/line/*
+  try {
+    registerLineRoutes(app);
+  } catch (err) {
+    console.error('[Server] Failed to mount LINE Web backend:', err);
+  }
+
+  // Mount kaito-os backend under /api/os/*, /s/:code, /l/:slug
+  try {
+    registerOsRoutes(app);
+  } catch (err) {
+    console.error('[Server] Failed to mount kaito-os backend:', err);
   }
 
   // Mount Scramjet proxy assets, SW shell, and /wisp/ router for non-GAS manga browsing

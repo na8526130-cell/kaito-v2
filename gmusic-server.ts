@@ -7,42 +7,42 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { Innertube, UniversalCache } from 'youtubei.js';
-import { kvCache } from './src/gmusic/server/kvCache.js';
+import { kvCache } from './src/gmusic/server/kvCache.ts';
 import {
   MOOD_DEFINITIONS,
   MoodId,
   analyzeTrackCommentsEmotion,
   generateCommentBasedMoodRecommendations,
-} from './src/gmusic/server/commentEmotion.js';
+} from './src/gmusic/server/commentEmotion.ts';
 import {
   extractTrackTimestampsAndHeatmap,
   fetchRealArtistLiveSetlists,
-} from './src/gmusic/server/liveFeatures.js';
-import { normalizeArtistName, isSameArtist } from './src/gmusic/utils/artistNames.js';
-import { expandSearchQuery, getSearchConversions } from './src/gmusic/utils/searchConverter.js';
-import { registerFreemakeRoutes } from './src/gmusic/server/freemake.js';
-import { registerSharedOfflineRoutes } from './src/gmusic/server/sharedOffline.js';
-import { registerAudioStreamRoutes } from './src/gmusic/server/audioStream.js';
-import { registerAiPlaylistRoutes } from './src/gmusic/server/aiPlaylist.js';
-import { registerPodcastRoutes } from './src/gmusic/server/podcasts.js';
-import { registerConnectAndJamRoutes, CollabPlaylistRecord } from './src/gmusic/server/connectAndJam.js';
-import { registerLyricsTranslateRoutes } from './src/gmusic/server/lyricsTranslate.js';
+} from './src/gmusic/server/liveFeatures.ts';
+import { normalizeArtistName, isSameArtist } from './src/gmusic/utils/artistNames.ts';
+import { expandSearchQuery, getSearchConversions } from './src/gmusic/utils/searchConverter.ts';
+import { registerFreemakeRoutes } from './src/gmusic/server/freemake.ts';
+import { registerSharedOfflineRoutes } from './src/gmusic/server/sharedOffline.ts';
+import { registerAudioStreamRoutes } from './src/gmusic/server/audioStream.ts';
+import { registerAiPlaylistRoutes } from './src/gmusic/server/aiPlaylist.ts';
+import { registerPodcastRoutes } from './src/gmusic/server/podcasts.ts';
+import { registerConnectAndJamRoutes, CollabPlaylistRecord } from './src/gmusic/server/connectAndJam.ts';
+import { registerLyricsTranslateRoutes } from './src/gmusic/server/lyricsTranslate.ts';
 import {
   registerDiscoveryProRoutes,
   getInnertubeForRegion,
   normalizeRegionCode,
-} from './src/gmusic/server/discoveryPro.js';
-import { registerSoundCloakRoutes } from './src/gmusic/server/tools/soundcloakRoutes.js';
-import { registerNikonikoRoutes } from './src/gmusic/server/tools/nikonikoRoutes.js';
-import { registerChocoAbemaRoutes } from './src/gmusic/server/tools/chocoAbemaRoutes.js';
-import { registerEmbeddedToolApps } from './src/gmusic/server/tools/embeddedAppsRoutes.js';
-import { resolveArtistSocialLinks } from './src/gmusic/server/artistSocial.js';
+} from './src/gmusic/server/discoveryPro.ts';
+import { registerSoundCloakRoutes } from './src/gmusic/server/tools/soundcloakRoutes.ts';
+import { registerNikonikoRoutes } from './src/gmusic/server/tools/nikonikoRoutes.ts';
+import { registerChocoAbemaRoutes } from './src/gmusic/server/tools/chocoAbemaRoutes.ts';
+import { registerEmbeddedToolApps } from './src/gmusic/server/tools/embeddedAppsRoutes.ts';
+import { resolveArtistSocialLinks } from './src/gmusic/server/artistSocial.ts';
 import {
   serverSearchYtMusicRest,
   formatRestSearchItem,
   serverGetSearchSuggestionsRest,
-} from './src/gmusic/server/ytMusicRest.js';
-import { resolveSpotifyTrackMatch, type MatchableCandidate } from './src/gmusic/utils/spotifyMatch.js';
+} from './src/gmusic/server/ytMusicRest.ts';
+import { resolveSpotifyTrackMatch, type MatchableCandidate } from './src/gmusic/utils/spotifyMatch.ts';
 
 const BROWSER_UA_HEADER =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -5343,25 +5343,45 @@ export async function createApp(options?: {
   // --- TELEMETRY & RICH ANALYTICS INGESTION ---
 
   app.post('/api/telemetry/playback', (req, res) => {
-    const { videoId, title, artist, thumbnail, durationSeconds } = req.body;
-    if (!videoId) return res.json({ success: false });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const videoId = typeof body.videoId === 'string' ? body.videoId.trim().slice(0, 120) : '';
+    if (!videoId || videoId === '__proto__' || videoId === 'constructor' || videoId === 'prototype') {
+      return res.json({ success: false });
+    }
+    const cleanTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
+    const cleanArtist = typeof body.artist === 'string' ? body.artist.trim().slice(0, 160) : '';
+    let cleanThumb = '';
+    if (typeof body.thumbnail === 'string') {
+      const candidate = body.thumbnail.trim().slice(0, 500);
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          cleanThumb = parsed.href;
+        }
+      } catch {
+        // ignore invalid thumbnail URLs
+      }
+    }
+    const dur = Number(body.durationSeconds);
+    const safeDur = Number.isFinite(dur) && dur > 0 ? Math.min(dur, 86400) : 0;
 
     appState.analytics.totalTracksPlayed += 1;
-    appState.analytics.totalPlaybackSeconds += Math.max(0, Number(durationSeconds) || 0);
+    appState.analytics.totalPlaybackSeconds += safeDur;
 
-    const existing = appState.analytics.trackPlays[videoId];
+    const plays = appState.analytics.trackPlays;
+    const existing = Object.prototype.hasOwnProperty.call(plays, videoId) ? plays[videoId] : undefined;
     if (existing) {
       existing.playCount += 1;
       existing.lastPlayed = new Date().toISOString();
-      if (title) existing.title = title;
-      if (artist) existing.artist = artist;
-      if (thumbnail) existing.thumbnail = thumbnail;
+      if (cleanTitle) existing.title = cleanTitle;
+      if (cleanArtist) existing.artist = cleanArtist;
+      if (cleanThumb) existing.thumbnail = cleanThumb;
     } else {
-      appState.analytics.trackPlays[videoId] = {
+      plays[videoId] = {
         videoId,
-        title: title || videoId,
-        artist: artist || 'Unknown Artist',
-        thumbnail: thumbnail || '',
+        title: cleanTitle || videoId,
+        artist: cleanArtist || 'Unknown Artist',
+        thumbnail: cleanThumb,
         playCount: 1,
         lastPlayed: new Date().toISOString(),
       };
