@@ -241,9 +241,11 @@ export default function WindowFrame({
         </div>
       </div>
 
-      {/* App viewport (contained transform keeps fixed-position sub-apps neatly inside the window) */}
+      {/* App viewport (outer transform keeps fixed-position overlays inside the window; inner box enables scrolling for tall apps) */}
       <div className="relative flex-1 min-h-0 overflow-hidden bg-[#0A0A10]/68 [transform:translateZ(0)]">
-        {children}
+        <div className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch]">
+          {children}
+        </div>
         {interacting && <div className="fixed inset-0 z-50 cursor-grabbing" />}
       </div>
 

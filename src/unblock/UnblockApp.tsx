@@ -1118,7 +1118,7 @@ export default function UnblockApp({ activeApp, onSwitchApp }: UnblockAppProps) 
   return (
     <div
       data-design={settings.designTheme ?? 'glass'}
-      className="unblock-root kaito-ambient flex h-[100dvh] w-screen flex-col overflow-hidden text-[#F1F5F9]"
+      className="unblock-root kaito-ambient flex h-full w-full flex-col overflow-hidden text-[#F1F5F9]"
     >
       {/* Browser Chrome (hidden in Focus mode) */}
       {!focusMode && (

@@ -425,7 +425,9 @@ export default function MobileOS({
               </div>
             </div>
             <div className="relative flex-1 min-h-0 overflow-hidden [transform:translateZ(0)]">
-              {renderWindowContent(win)}
+              <div className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-contain [-webkit-overflow-scrolling:touch]">
+                {renderWindowContent(win)}
+              </div>
             </div>
           </div>
         );

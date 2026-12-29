@@ -716,7 +716,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   // GAS fallback view
   if (isGas) {
     return (
-      <div className="flex h-[100dvh] w-full flex-col bg-[#F4F6F8] text-[#111827]">
+      <div className="flex h-full w-full flex-col bg-[#F4F6F8] text-[#111827]">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-4">
           <div className="flex items-center gap-2.5">
             <LineLogoMark size={30} />
@@ -740,7 +740,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   // Loading saved session
   if (restoringSession) {
     return (
-      <div className="flex h-[100dvh] w-full items-center justify-center bg-[#F4F6F8] text-[#111827]">
+      <div className="flex h-full w-full items-center justify-center bg-[#F4F6F8] text-[#111827]">
         <div className="flex flex-col items-center gap-3">
           <LineLogoMark size={48} />
           <Loader2 className="h-5 w-5 animate-spin text-[#06C755]" />
@@ -753,7 +753,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   // Official-style LINE Login Screen
   if (!profile) {
     return (
-      <div className="flex min-h-[100dvh] w-full flex-col bg-[#F5F6F8] text-[#111827]">
+      <div className="flex min-h-full w-full flex-col bg-[#F5F6F8] text-[#111827]">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-4">
           <div className="flex items-center gap-2.5">
             <LineLogoMark size={30} />
@@ -1007,7 +1007,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   // Official LINE Desktop & Mobile Authenticated Shell
   return (
-    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-white text-[#111827]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-white text-[#111827]">
       {/* Top bar (matches official LINE desktop titlebar + service switcher) */}
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white px-3">
         <div className="flex items-center gap-2">
