@@ -244,7 +244,7 @@ export const OS_APPS: OsAppDefinition[] = [
     defaultH: 540,
     minW: 360,
     minH: 360,
-    description: '壁紙・表示モード・報告・DB設定',
+    description: '壁紙・表示モード・報告',
   },
   {
     id: 'kaito-owner',

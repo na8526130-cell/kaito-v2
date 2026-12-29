@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
 import { Flag, LogOut, Monitor, RotateCcw, Smartphone, Upload } from 'lucide-react';
 import {
-  getSupabaseConfig,
   saveLocalWallpaper,
-  saveSupabaseConfig,
   submitReport,
 } from '../api';
 import type { OsDeviceMode, OsUser } from '../types';
@@ -29,11 +27,6 @@ export default function KaitoSettingsApp({
   onChangeMode,
   onLogout,
 }: KaitoSettingsAppProps) {
-  const existingCfg = getSupabaseConfig();
-  const [sbUrl, setSbUrl] = useState(existingCfg?.url || '');
-  const [sbKey, setSbKey] = useState(existingCfg?.anonKey || '');
-  const [sbMsg, setSbMsg] = useState('');
-
   const [reportType, setReportType] = useState<'app' | 'user' | 'content' | 'other'>('other');
   const [reportTarget, setReportTarget] = useState('');
   const [reportReason, setReportReason] = useState('');
@@ -62,17 +55,6 @@ export default function KaitoSettingsApp({
       img.src = String(reader.result || '');
     };
     reader.readAsDataURL(file);
-  };
-
-  const handleSaveSupabase = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sbUrl.trim() || !sbKey.trim()) {
-      saveSupabaseConfig(null);
-      setSbMsg('Supabase設定をクリアしました（再読み込みで反映）。');
-      return;
-    }
-    saveSupabaseConfig({ url: sbUrl.trim(), anonKey: sbKey.trim() });
-    setSbMsg('Supabase接続設定を保存しました。再読み込みするとRender/GAS間でデータが同期されます。');
   };
 
   const handleReport = async (e: React.FormEvent) => {
@@ -215,31 +197,6 @@ export default function KaitoSettingsApp({
               報告を送信
             </button>
             {reportMsg && <p className="text-[11px] text-[#FCA5A5]">{reportMsg}</p>}
-          </form>
-        </section>
-
-        {/* Supabase direct PostgREST config */}
-        <section className="rounded-xl border border-white/[0.08] bg-[#121217] p-4 space-y-3">
-          <h3 className="text-xs font-semibold text-white">Supabase直接接続（Render複数URL・GAS同期用）</h3>
-          <form onSubmit={handleSaveSupabase} className="space-y-2">
-            <input
-              type="url"
-              value={sbUrl}
-              onChange={(e) => setSbUrl(e.target.value)}
-              placeholder="https://xxxx.supabase.co"
-              className="h-9 w-full rounded-lg border border-white/10 bg-[#09090C] px-3 text-xs text-white outline-none"
-            />
-            <input
-              type="text"
-              value={sbKey}
-              onChange={(e) => setSbKey(e.target.value)}
-              placeholder="anon public key"
-              className="h-9 w-full rounded-lg border border-white/10 bg-[#09090C] px-3 text-xs text-white outline-none"
-            />
-            <button type="submit" className="h-8 rounded-lg border border-white/15 px-3 text-xs font-medium text-white hover:bg-white/10 cursor-pointer">
-              設定を保存
-            </button>
-            {sbMsg && <p className="text-[11px] text-emerald-400">{sbMsg}</p>}
           </form>
         </section>
       </div>
