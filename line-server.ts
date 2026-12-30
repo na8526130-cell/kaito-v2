@@ -62,7 +62,54 @@ interface ActiveLineSession {
   profile: LineProfileSummary;
   userCache: Map<string, CachedUser>;
   friendsFetchedAt: number;
+  ownedStickerPackages: Map<string, string>;
+  squareMyMemberMids: Map<string, string>;
   expiresAt: number;
+}
+
+interface StickerPackageInfo {
+  packageId: string;
+  version: string;
+  title: string;
+  tabIconUrl: string;
+  isDefault?: boolean;
+  stickers: Array<{
+    id: string;
+    url: string;
+    fallbackUrl: string;
+  }>;
+}
+
+const DEFAULT_FREE_STICKER_PACKAGES: Array<{ id: string; version: string }> = [
+  { id: '11537', version: '1' },
+  { id: '11538', version: '1' },
+  { id: '11539', version: '1' },
+  { id: '11540', version: '1' },
+];
+
+const stickerProductCache = new Map<string, { data: StickerPackageInfo; expiresAt: number }>();
+const STICKER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+type ReactionKey = 'NICE' | 'LOVE' | 'FUN' | 'AMAZING' | 'SAD' | 'OMG';
+const VALID_REACTIONS = new Set<string>(['NICE', 'LOVE', 'FUN', 'AMAZING', 'SAD', 'OMG']);
+
+function normalizeReactionKey(val: unknown): ReactionKey | null {
+  if (typeof val === 'string') {
+    const upper = val.toUpperCase();
+    if (VALID_REACTIONS.has(upper)) return upper as ReactionKey;
+  }
+  if (typeof val === 'number') {
+    const map: Record<number, ReactionKey> = {
+      2: 'NICE',
+      3: 'LOVE',
+      4: 'FUN',
+      5: 'AMAZING',
+      6: 'SAD',
+      7: 'OMG',
+    };
+    return map[val] || null;
+  }
+  return null;
 }
 
 interface FormattedLineMessage {
@@ -75,11 +122,78 @@ interface FormattedLineMessage {
   kind: 'text' | 'image' | 'video' | 'audio' | 'file' | 'sticker' | 'location' | 'call' | 'system' | 'encrypted';
   createdTime: number;
   isMyMessage: boolean;
+  readCount?: number;
+  relatedMessageId?: string;
+  replyPreview?: {
+    id: string;
+    senderName?: string;
+    text: string;
+  };
+  reactions?: Array<{ type: ReactionKey; count: number }>;
+  myReaction?: ReactionKey;
+  stickerId?: string;
+  stickerPackageId?: string;
+  stickerVersion?: string;
   stickerUrl?: string;
+  stickerFallbackUrl?: string;
   mediaUrl?: string;
   downloadUrl?: string;
   fileName?: string;
   fileSize?: number;
+  sticons?: Array<{
+    start: number;
+    end: number;
+    url: string;
+    fallbackUrl: string;
+    alt: string;
+  }>;
+}
+
+function parseSticonsFromMetadata(
+  meta: Record<string, unknown>,
+  text: string,
+): FormattedLineMessage['sticons'] {
+  if (!text || typeof meta.REPLACE !== 'string' || !meta.REPLACE.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(meta.REPLACE) as {
+      sticon?: { resources?: Array<Record<string, unknown>> };
+    };
+    const resources = parsed?.sticon?.resources;
+    if (!Array.isArray(resources) || resources.length === 0) return undefined;
+
+    const out: NonNullable<FormattedLineMessage['sticons']> = [];
+    for (const r of resources) {
+      const start = Number(r?.S);
+      const end = Number(r?.E);
+      const productId = String(r?.productId || '').trim();
+      const sticonId = String(r?.sticonId || '').trim();
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        end <= start ||
+        end > text.length
+      ) {
+        continue;
+      }
+      if (!/^[A-Za-z0-9]{12,48}$/.test(productId) || !/^\d{1,6}$/.test(sticonId)) {
+        continue;
+      }
+      const paddedId = sticonId.length < 3 ? sticonId.padStart(3, '0') : sticonId;
+      out.push({
+        start,
+        end,
+        url: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/android/${paddedId}.png`,
+        fallbackUrl: `https://stickershop.line-scdn.net/sticonshop/v1/sticon/${productId}/iPhone/${paddedId}.png`,
+        alt: text.slice(start, end),
+      });
+    }
+    if (out.length === 0) return undefined;
+    out.sort((a, b) => a.start - b.start);
+    return out;
+  } catch {
+    return undefined;
+  }
 }
 
 const pendingLogins = new Map<string, PendingLogin>();
@@ -129,11 +243,165 @@ function makeAvatarProxyUrl(picturePath: unknown): string {
   return `/api/line/avatar?path=${encodeURIComponent(p)}`;
 }
 
-function makeMediaProxyUrl(sessionId: string, messageId: string, preview = false): string {
+function makeObsAvatarProxyUrl(obsHash: unknown): string {
+  const h = String(obsHash || '').trim();
+  if (!h || !/^[A-Za-z0-9_-]{8,140}$/.test(h)) return '';
+  return `/api/line/obs-avatar?hash=${encodeURIComponent(h)}`;
+}
+
+function makeMediaProxyUrl(
+  sessionId: string,
+  messageId: string,
+  preview = false,
+  kind?: 'image' | 'video' | 'audio' | 'file',
+  square = false,
+): string {
   if (!/^\d{4,32}$/.test(messageId)) return '';
   const qs = new URLSearchParams({ session: sessionId, id: messageId });
   if (preview) qs.set('preview', '1');
+  if (kind) qs.set('kind', kind);
+  if (square) qs.set('square', '1');
   return `/api/line/media?${qs.toString()}`;
+}
+
+function isSquareMid(mid: string): boolean {
+  return Boolean(mid && (mid.startsWith('m') || mid.startsWith('t')));
+}
+
+async function fetchStickerProductMeta(
+  packageId: string,
+  versionHint = '1',
+): Promise<StickerPackageInfo | null> {
+  const pkgId = String(packageId || '').trim();
+  if (!/^\d{1,16}$/.test(pkgId)) return null;
+  const ver = /^\d{1,8}$/.test(String(versionHint || '').trim())
+    ? String(versionHint).trim()
+    : '1';
+
+  const cacheKey = `${pkgId}:${ver}`;
+  const cached = stickerProductCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const versionsToTry = ver === '1' ? ['1'] : [ver, '1'];
+  for (const v of versionsToTry) {
+    try {
+      const url = `https://stickershop.line-scdn.net/products/0/0/${v}/${pkgId}/android/productInfo.meta`;
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        packageId?: number | string;
+        version?: number | string;
+        title?: Record<string, string>;
+        stickers?: Array<{ id?: number | string }>;
+      };
+      const rawStickers = Array.isArray(json.stickers) ? json.stickers : [];
+      if (rawStickers.length === 0) continue;
+
+      const stickers = rawStickers
+        .map((s) => String(s?.id || '').trim())
+        .filter((id) => /^\d{1,16}$/.test(id))
+        .slice(0, 60)
+        .map((id) => ({
+          id,
+          url: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${id}/android/sticker.png`,
+          fallbackUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${id}/iPhone/sticker@2x.png`,
+        }));
+      if (stickers.length === 0) continue;
+
+      const resolvedVer = String(json.version || v);
+      const info: StickerPackageInfo = {
+        packageId: pkgId,
+        version: resolvedVer,
+        title: String(json.title?.ja || json.title?.en || `パック ${pkgId}`),
+        tabIconUrl: `https://stickershop.line-scdn.net/products/0/0/${resolvedVer}/${pkgId}/android/tab_on.png`,
+        stickers,
+      };
+      stickerProductCache.set(cacheKey, { data: info, expiresAt: Date.now() + STICKER_CACHE_TTL_MS });
+      return info;
+    } catch {
+      // try next version
+    }
+  }
+  return null;
+}
+
+function collectPackageRefsFromShopResult(
+  raw: unknown,
+  out: Map<string, string>,
+): void {
+  if (!raw || typeof raw !== 'object') return;
+  const visited = new Set<object>();
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 5) return;
+    if (visited.has(node as object)) return;
+    visited.add(node as object);
+
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+
+    const rec = node as Record<string, unknown>;
+    const id = String(rec.id || rec.productId || rec[1] || '').trim();
+    const ver = String(rec.latestVersion || rec.version || rec[10] || rec[12] || '1').trim();
+    const type = String(rec.type || '').toUpperCase();
+    // Sticker shop product IDs are purely numeric; skip theme/sticon hex IDs
+    if (/^\d{1,16}$/.test(id) && (!type || type === 'STICKER' || type === '1')) {
+      if (rec.productDetail || rec.owned === true || rec.latestVersion !== undefined || rec.stickers !== undefined || type === 'STICKER') {
+        if (!out.has(id)) out.set(id, /^\d{1,8}$/.test(ver) ? ver : '1');
+      }
+    }
+
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+  walk(raw, 0);
+}
+
+function sniffMediaMime(buf: Buffer, fallback: string, hintKind?: string): string {
+  if (buf.length >= 12) {
+    // JPEG
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    // PNG
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    // GIF
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+    // WebP
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+    // MP4 / MOV / M4A (ftyp box)
+    if (buf.toString('ascii', 4, 8) === 'ftyp') {
+      const brand = buf.toString('ascii', 8, 12).toLowerCase();
+      if (brand.includes('m4a') || hintKind === 'audio') return 'audio/mp4';
+      return 'video/mp4';
+    }
+    // WebM / MKV
+    if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+      return hintKind === 'audio' ? 'audio/webm' : 'video/webm';
+    }
+  }
+  if (fallback && fallback !== 'application/octet-stream') return fallback;
+  if (hintKind === 'video') return 'video/mp4';
+  if (hintKind === 'image') return 'image/jpeg';
+  if (hintKind === 'audio') return 'audio/mp4';
+  return fallback || 'application/octet-stream';
+}
+
+function safeBigInt(val: unknown): bigint | null {
+  try {
+    if (typeof val === 'bigint') return val;
+    if (typeof val === 'number' && Number.isFinite(val)) return BigInt(Math.trunc(val));
+    if (typeof val === 'string' && /^\d+$/.test(val.trim())) return BigInt(val.trim());
+    if (val && typeof val === 'object' && 'toString' in val) {
+      const s = String((val as { toString: () => string }).toString()).trim();
+      if (/^\d+$/.test(s)) return BigInt(s);
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function extractErrorCode(err: unknown): string {
@@ -171,7 +439,7 @@ function formatLineError(err: unknown): string {
 }
 
 function isValidMid(mid: string): boolean {
-  return Boolean(mid && mid.length <= 64 && /^[ucrm][0-9a-f]{16,40}$/i.test(mid));
+  return Boolean(mid && mid.length <= 64 && /^[ucrmt][0-9a-f]{16,40}$/i.test(mid));
 }
 
 function isValidMessageId(id: string): boolean {
@@ -361,6 +629,8 @@ async function storeAuthenticatedSession(
     profile,
     userCache,
     friendsFetchedAt: 0,
+    ownedStickerPackages: new Map<string, string>(),
+    squareMyMemberMids: new Map<string, string>(),
     expiresAt: Date.now() + SESSION_TTL_MS,
   });
   return { sessionId, profile };
@@ -582,11 +852,12 @@ async function decryptAndFormatMessage(
   sess: ActiveLineSession,
   rawMsg: Record<string, unknown>,
   skipSystemNoise: boolean,
+  options?: { isSquare?: boolean; overrideSenderName?: string; overrideIsMy?: boolean },
 ): Promise<FormattedLineMessage | null> {
   let msg = rawMsg;
   const meta0 = asRecord(msg.contentMetadata) || {};
   const chunks = Array.isArray(msg.chunks) ? msg.chunks : [];
-  const hasE2EE = Boolean(meta0.e2eeVersion || chunks.length > 0);
+  const hasE2EE = !options?.isSquare && Boolean(meta0.e2eeVersion || chunks.length > 0);
   let decryptFailed = false;
 
   if (hasE2EE) {
@@ -608,28 +879,66 @@ async function decryptAndFormatMessage(
   const id = String(msg.id || '');
   const from = String(msg.from || '');
   const createdTime = extractBigIntNumber(msg.createdTime);
-  const isMyMessage = Boolean(sess.profile.mid && from === sess.profile.mid);
+  const isMyMessage =
+    options?.overrideIsMy !== undefined
+      ? options.overrideIsMy
+      : Boolean(sess.profile.mid && from === sess.profile.mid);
+  const isSq = Boolean(options?.isSquare);
 
-  // Skip raw POSTNOTIFICATION noise from talk timeline
-  if (ct === 'POSTNOTIFICATION' || (rawText.trim() === 'POSTNOTIFICATION' && ct !== 'NONE')) {
-    if (skipSystemNoise) return null;
+  // Skip raw POSTNOTIFICATION and PRESENCE noise from talk timeline
+  if (
+    ct === 'PRESENCE' ||
+    ((ct === 'POSTNOTIFICATION' || (rawText.trim() === 'POSTNOTIFICATION' && ct !== 'NONE')) && skipSystemNoise)
+  ) {
+    return null;
   }
 
   const sender = from ? sess.userCache.get(from) : undefined;
+  const sticons = parseSticonsFromMetadata(meta, rawText);
+  const relatedIdRaw = msg.relatedMessageId ? String(msg.relatedMessageId).trim() : '';
+  const relatedMessageId = isValidMessageId(relatedIdRaw) ? relatedIdRaw : undefined;
+
+  // Parse Talk reactions (msg.reactions array) if present
+  const reactionCounts = new Map<ReactionKey, number>();
+  let myReaction: ReactionKey | undefined;
+  if (!isSq && Array.isArray(msg.reactions)) {
+    for (const rRaw of msg.reactions) {
+      const r = asRecord(rRaw);
+      if (!r) continue;
+      const rType = asRecord(r.reactionType);
+      const key = normalizeReactionKey(rType?.predefinedReactionType ?? r.reactionType);
+      if (!key) continue;
+      reactionCounts.set(key, (reactionCounts.get(key) || 0) + 1);
+      const fromMid = String(r.fromMid || '');
+      if (sess.profile.mid && fromMid === sess.profile.mid) {
+        myReaction = key;
+      }
+    }
+  }
+  const reactions =
+    reactionCounts.size > 0
+      ? [...reactionCounts.entries()].map(([type, count]) => ({ type, count }))
+      : undefined;
+
   const base: FormattedLineMessage = {
     id,
     from,
-    senderName: sender?.displayName || undefined,
+    senderName: options?.overrideSenderName || sender?.displayName || undefined,
     senderPictureUrl: sender?.pictureUrl || undefined,
     text: rawText,
     contentType: ct,
     kind: 'text',
     createdTime,
     isMyMessage,
+    ...(relatedMessageId ? { relatedMessageId } : {}),
+    ...(reactions ? { reactions } : {}),
+    ...(myReaction ? { myReaction } : {}),
+    ...(sticons ? { sticons } : {}),
   };
 
   if (ct === 'POSTNOTIFICATION') {
-    return { ...base, kind: 'system', text: '[ノート・投稿通知]' };
+    const label = String(meta.ALBUM_NAME || meta.postText || meta.ALT_TEXT || '');
+    return { ...base, kind: 'system', text: label ? `ノート・投稿: ${label}` : '[ノート・投稿通知]' };
   }
   if (ct === 'CHATEVENT') {
     return { ...base, kind: 'system', text: formatChatEventText(meta, rawText) };
@@ -642,31 +951,50 @@ async function decryptAndFormatMessage(
         : '';
     return { ...base, kind: 'call', text: meta.RESULT === 'REJECTED' || meta.RESULT === 'CANCELED' ? '不在着信' : `通話${durText}` };
   }
-  if (ct === 'STICKER') {
-    const stkId = String(meta.STKID || '').trim();
+
+  const stkId = String(meta.STKID || '').trim();
+  const stkPkgId = String(meta.STKPKGID || '').trim();
+  const stkVer = String(meta.STKVER || '1').trim();
+  if (ct === 'STICKER' || (ct === 'NONE' && !rawText && /^\d{1,16}$/.test(stkId))) {
+    // Remember sticker packages the user actually owns/sends
+    if (isMyMessage && /^\d{1,16}$/.test(stkPkgId) && !sess.ownedStickerPackages.has(stkPkgId)) {
+      sess.ownedStickerPackages.set(stkPkgId, /^\d{1,8}$/.test(stkVer) ? stkVer : '1');
+    }
     const stickerUrl = /^\d{1,16}$/.test(stkId)
       ? `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stkId}/android/sticker.png`
       : undefined;
-    return { ...base, kind: 'sticker', text: rawText || '[スタンプ]', stickerUrl };
+    const stickerFallbackUrl = /^\d{1,16}$/.test(stkId)
+      ? `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stkId}/iPhone/sticker@2x.png`
+      : undefined;
+    return {
+      ...base,
+      kind: 'sticker',
+      text: rawText || '[スタンプ]',
+      stickerId: /^\d{1,16}$/.test(stkId) ? stkId : undefined,
+      stickerPackageId: /^\d{1,16}$/.test(stkPkgId) ? stkPkgId : undefined,
+      stickerVersion: /^\d{1,8}$/.test(stkVer) ? stkVer : '1',
+      stickerUrl,
+      stickerFallbackUrl,
+    };
   }
-  if (ct === 'IMAGE') {
-    const mediaUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, true) : undefined;
-    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false) : undefined;
+  if (ct === 'IMAGE' || ct === 'EXTIMAGE') {
+    const mediaUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, true, 'image', isSq) : undefined;
+    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false, 'image', isSq) : undefined;
     return { ...base, kind: 'image', text: rawText || '[画像]', mediaUrl, downloadUrl };
   }
   if (ct === 'VIDEO') {
-    const mediaUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, true) : undefined;
-    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false) : undefined;
+    const mediaUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, true, 'image', isSq) : undefined;
+    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false, 'video', isSq) : undefined;
     return { ...base, kind: 'video', text: rawText || '[動画]', mediaUrl, downloadUrl };
   }
   if (ct === 'AUDIO') {
-    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false) : undefined;
+    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false, 'audio', isSq) : undefined;
     return { ...base, kind: 'audio', text: rawText || '[音声メッセージ]', downloadUrl };
   }
-  if (ct === 'FILE') {
-    const fileName = sanitizeFileName(String(meta.FILE_NAME || meta.name || ''), '添付ファイル');
+  if (ct === 'FILE' || ct === 'PDF') {
+    const fileName = sanitizeFileName(String(meta.FILE_NAME || meta.name || ''), ct === 'PDF' ? 'document.pdf' : '添付ファイル');
     const fileSize = Number(meta.FILE_SIZE || meta.size || 0) || undefined;
-    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false) : undefined;
+    const downloadUrl = isValidMessageId(id) ? makeMediaProxyUrl(sess.id, id, false, 'file', isSq) : undefined;
     return {
       ...base,
       kind: 'file',
@@ -684,8 +1012,30 @@ async function decryptAndFormatMessage(
   if (ct === 'CONTACT') {
     return { ...base, kind: 'text', text: String(meta.displayName || rawText || '[連絡先]') };
   }
-  if (ct === 'LINK' || ct === 'FLEX' || ct === 'RICH') {
-    const alt = String(meta.ALT_TEXT || meta.altText || rawText || '');
+  if (ct === 'GROUPBOARD') {
+    const detail = String(meta.TEXT || meta.ALT_TEXT || meta.ALBUM_NAME || rawText || '');
+    return { ...base, kind: 'text', text: detail || '[ノート・アルバム]' };
+  }
+  if (ct === 'MUSIC') {
+    const title = [meta.TEXT || meta.TITLE, meta.SUB_TEXT || meta.ARTIST].filter(Boolean).join(' - ');
+    return { ...base, kind: 'text', text: title ? `♪ ${title}` : rawText || '[音楽]' };
+  }
+  if (ct === 'GIFT') {
+    return { ...base, kind: 'text', text: String(meta.ALT_TEXT || meta.DISPLAY_NAME || rawText || '[ギフト]') };
+  }
+  if (ct === 'PAYMENT') {
+    return { ...base, kind: 'text', text: String(meta.ALT_TEXT || rawText || '[送金・決済]') };
+  }
+  if (ct === 'LINK' || ct === 'FLEX' || ct === 'RICH' || ct === 'APPLINK' || ct === 'HTML') {
+    const alt = String(
+      meta.ALT_TEXT ||
+        meta.altText ||
+        meta.TITLE ||
+        meta.LINK_TEXT ||
+        meta.PREVIEW_URL ||
+        rawText ||
+        '',
+    );
     return { ...base, kind: 'text', text: alt || '[リッチメッセージ]' };
   }
 
@@ -699,7 +1049,19 @@ async function decryptAndFormatMessage(
       text: '暗号化メッセージ（E2EE鍵未同期）',
     };
   }
-  return { ...base, kind: 'text', text: '[非対応メッセージ]' };
+  const metaFallback = String(
+    meta.ALT_TEXT || meta.altText || meta.PREVIEW_URL || meta.FILE_NAME || meta.displayName || '',
+  ).trim();
+  if (metaFallback) {
+    return { ...base, kind: 'text', text: metaFallback };
+  }
+  if (meta.REPLACE || meta.STICON_OWNERSHIP) {
+    return { ...base, kind: 'text', text: '[絵文字]' };
+  }
+  if (meta.UNSENT || meta.MESSAGE_RELATION_TYPE === 'UNSENT') {
+    return { ...base, kind: 'system', text: 'メッセージの送信を取り消しました' };
+  }
+  return { ...base, kind: 'system', text: `[${ct === 'NONE' ? '表示できないメッセージ' : ct}]` };
 }
 
 async function getMessagePreviewFromRaw(sess: ActiveLineSession, rawMsg: Record<string, unknown>): Promise<string> {
@@ -1101,7 +1463,7 @@ export function registerLineRoutes(app: Express): void {
         {
           mid: string;
           name: string;
-          type: 'group' | 'direct';
+          type: 'group' | 'direct' | 'square';
           memberCount?: number;
           lastMessage: string;
           lastTime: number;
@@ -1131,6 +1493,168 @@ export function registerLineRoutes(app: Express): void {
         }
       } catch {
         // ignore group fetch errors
+      }
+
+      // Fetch joined OpenChats (Square) via getJoinedSquareChats + getJoinedSquares + fetchMyEvents
+      try {
+        const squareMyMemberBySquare = new Map<string, string>();
+        const joinedSquaresList: Array<Record<string, unknown>> = [];
+        try {
+          const sqRes = await sess.client.base.square.getJoinedSquares({ limit: 100 });
+          const sqRec = asRecord(sqRes);
+          if (Array.isArray(sqRec?.squares)) {
+            for (const s of sqRec.squares) {
+              const sRec = asRecord(s);
+              if (sRec) joinedSquaresList.push(sRec);
+            }
+          }
+          const membersMap = asRecord(sqRec?.members);
+          if (membersMap) {
+            for (const [sqMid, memVal] of Object.entries(membersMap)) {
+              const memRec = asRecord(memVal);
+              const myMemMid = String(memRec?.squareMemberMid || '');
+              if (myMemMid) squareMyMemberBySquare.set(sqMid, myMemMid);
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        // 1) Direct getJoinedSquareChats RPC on /SQ1 (most complete)
+        try {
+          const jscRes = await sess.client.base.request.request(
+            [[12, 1, [[8, 3, 100]]]],
+            'getJoinedSquareChats',
+            4,
+            true,
+            '/SQ1',
+          );
+          const jscRec = asRecord(jscRes);
+          const sqChats = Array.isArray(jscRec?.squareChats) ? jscRec.squareChats : [];
+          const sqStatuses = asRecord(jscRec?.statuses) || {};
+          for (const scRaw of sqChats) {
+            const sc = asRecord(scRaw);
+            const chatMid = String(sc?.squareChatMid || '');
+            const sqMid = String(sc?.squareMid || '');
+            if (!chatMid) continue;
+            const myMemMid = squareMyMemberBySquare.get(sqMid);
+            if (myMemMid) sess.squareMyMemberMids.set(chatMid, myMemMid);
+            const st = asRecord(sqStatuses[chatMid]);
+            const other = asRecord(st?.otherStatus);
+            const memberCount = Number(other?.memberCount || 0) || undefined;
+            const unread = extractBigIntNumber(asRecord(st?.selfStatus)?.unreadMessageCount);
+            const lastMsgWrap = asRecord(asRecord(st?.lastMessage)?.squareMessage);
+            const lastMsg = asRecord(lastMsgWrap?.message);
+            const lastMessage = lastMsg
+              ? await decryptAndFormatMessage(sess, lastMsg, false, { isSquare: true }).then((m) => m?.text || '')
+              : '';
+            const lastTime = lastMsg ? extractBigIntNumber(lastMsg.createdTime) : 0;
+            chatMap.set(chatMid, {
+              mid: chatMid,
+              name: String(sc?.name || 'オープンチャット'),
+              type: 'square',
+              memberCount,
+              lastMessage,
+              lastTime,
+              unreadCount: Math.max(0, unread),
+              pictureUrl: makeObsAvatarProxyUrl(sc?.chatImageObsHash),
+            });
+          }
+        } catch {
+          // fall back to getJoinableSquareChats + fetchMyEvents
+        }
+
+        // 2) Fallback: fetchMyEvents captures OpenChats & unread counts
+        try {
+          const evRes = await sess.client.base.square.fetchMyEvents({ limit: 200 });
+          const events = Array.isArray(evRes?.events) ? evRes.events : [];
+          for (const ev of events) {
+            const evRec = asRecord(ev);
+            const payload = asRecord(evRec?.payload);
+            const created = asRecord(payload?.notifiedCreateSquareChatMember);
+            if (created) {
+              const chat = asRecord(created.chat);
+              const chatMid = String(chat?.squareChatMid || '');
+              const sqMid = String(chat?.squareMid || '');
+              const member = asRecord(created.joinedMember);
+              if (chatMid && member?.squareMemberMid) {
+                sess.squareMyMemberMids.set(chatMid, String(member.squareMemberMid));
+              }
+              if (chatMid && !chatMap.has(chatMid)) {
+                const myMemMid = squareMyMemberBySquare.get(sqMid);
+                if (myMemMid) sess.squareMyMemberMids.set(chatMid, myMemMid);
+                chatMap.set(chatMid, {
+                  mid: chatMid,
+                  name: String(chat?.name || 'オープンチャット'),
+                  type: 'square',
+                  lastMessage: '',
+                  lastTime: extractBigIntNumber(evRec?.createdTime),
+                  unreadCount: 0,
+                  pictureUrl: makeObsAvatarProxyUrl(chat?.chatImageObsHash),
+                });
+              }
+            }
+            const notif = asRecord(payload?.notificationMessage);
+            if (notif) {
+              const chatMid = String(notif.squareChatMid || '');
+              const existing = chatMap.get(chatMid);
+              if (existing && existing.type === 'square') {
+                const unread = Number(notif.unreadCount || 0) || 0;
+                if (unread > existing.unreadCount) existing.unreadCount = unread;
+                const sqMsg = asRecord(asRecord(notif.squareMessage)?.message);
+                const t = sqMsg ? extractBigIntNumber(sqMsg.createdTime) : 0;
+                if (sqMsg && t >= existing.lastTime) {
+                  existing.lastTime = t;
+                  const parsed = await decryptAndFormatMessage(sess, sqMsg, false, { isSquare: true });
+                  if (parsed?.text) existing.lastMessage = parsed.text;
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        // 3) Fallback: getJoinableSquareChats for joined squares not yet in chatMap
+        for (const sq of joinedSquaresList.slice(0, 30)) {
+          const sqMid = String(sq.mid || '');
+          if (!sqMid) continue;
+          const alreadyHas = [...chatMap.values()].some(
+            (c) => c.type === 'square' && c.name === String(sq.name || ''),
+          );
+          if (alreadyHas) continue;
+          try {
+            const joinable = await sess.client.base.square.getJoinableSquareChats({
+              request: { squareMid: sqMid, limit: 20 },
+            });
+            const jRec = asRecord(joinable);
+            const list = Array.isArray(jRec?.squareChats) ? jRec.squareChats : [];
+            const stMap = asRecord(jRec?.squareChatStatuses) || {};
+            for (const scRaw of list) {
+              const sc = asRecord(scRaw);
+              const chatMid = String(sc?.squareChatMid || '');
+              if (!chatMid || chatMap.has(chatMid)) continue;
+              const myMemMid = squareMyMemberBySquare.get(sqMid);
+              if (myMemMid) sess.squareMyMemberMids.set(chatMid, myMemMid);
+              const st = asRecord(stMap[chatMid]);
+              const memberCount = Number(asRecord(st?.otherStatus)?.memberCount || 0) || undefined;
+              chatMap.set(chatMid, {
+                mid: chatMid,
+                name: String(sc?.name || sq.name || 'オープンチャット'),
+                type: 'square',
+                memberCount,
+                lastMessage: '',
+                lastTime: 0,
+                unreadCount: 0,
+                pictureUrl: makeObsAvatarProxyUrl(sc?.chatImageObsHash || sq.profileImageObsHash),
+              });
+            }
+          } catch {
+            // ignore per-square failure
+          }
+        }
+      } catch {
+        // ignore OpenChat fetch errors so regular chats still load
       }
 
       const rawBoxes: Array<Record<string, unknown>> = [];
@@ -1178,19 +1702,26 @@ export function registerLineRoutes(app: Express): void {
         const lastMessage = last ? await getMessagePreviewFromRaw(sess, last) : '';
         const lastTime = last
           ? extractBigIntNumber(last.createdTime)
-          : extractBigIntNumber(box.lastModifiedTime);
-        const unreadCount = Number(box.unreadCount || 0) || 0;
+          : extractBigIntNumber(asRecord(box.lastDeliveredMessageId)?.deliveredTime || box.lastModifiedTime);
+        let unreadCount = Math.max(0, Math.floor(extractBigIntNumber(box.unreadCount)));
+        if (unreadCount === 0) {
+          const seenId = safeBigInt(box.lastSeenMessageId);
+          const delivId = safeBigInt(asRecord(box.lastDeliveredMessageId)?.messageId);
+          if (seenId !== null && delivId !== null && seenId > 0n && delivId > seenId) {
+            unreadCount = 1;
+          }
+        }
         const existing = chatMap.get(mid);
         if (existing) {
-          existing.lastMessage = lastMessage;
+          if (lastMessage) existing.lastMessage = lastMessage;
           existing.lastTime = Math.max(existing.lastTime, lastTime);
-          existing.unreadCount = unreadCount;
+          existing.unreadCount = Math.max(existing.unreadCount, unreadCount);
         } else {
           const cached = sess.userCache.get(mid);
           chatMap.set(mid, {
             mid,
             name: cached?.displayName || (mid.startsWith('u') ? mid.slice(0, 8) : 'トークルーム'),
-            type: mid.startsWith('u') ? 'direct' : 'group',
+            type: isSquareMid(mid) ? 'square' : mid.startsWith('u') ? 'direct' : 'group',
             lastMessage,
             lastTime,
             unreadCount,
@@ -1200,13 +1731,14 @@ export function registerLineRoutes(app: Express): void {
       }
 
       const chats = [...chatMap.values()].sort((a, b) => (b.lastTime || 0) - (a.lastTime || 0));
-      res.json({ chats });
+      const totalUnread = chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+      res.json({ chats, totalUnread });
     } catch (err) {
       res.status(500).json({ error: formatLineError(err) });
     }
   });
 
-  // Recent messages with E2EE decryption, sender resolution, sticker & media proxy URLs
+  // Recent messages (supports Talk 1:1/group AND OpenChat Square) with E2EE decryption & read receipts
   app.get('/api/line/messages', async (req: Request, res: Response) => {
     const sess = getSessionFromReq(req);
     if (!sess) {
@@ -1222,6 +1754,83 @@ export function registerLineRoutes(app: Express): void {
 
     try {
       await ensureSessionProfile(sess);
+
+      // OpenChat (Square) message history
+      if (isSquareMid(to)) {
+        let evRes: unknown;
+        try {
+          evRes = await sess.client.base.square.fetchSquareChatEvents({
+            squareChatMid: to,
+            limit,
+            direction: 'BACKWARD',
+          });
+        } catch {
+          evRes = await sess.client.base.square.fetchSquareChatEvents({
+            squareChatMid: to,
+            limit,
+          });
+        }
+        const evRec = asRecord(evRes);
+        const events = Array.isArray(evRec?.events) ? evRec.events : [];
+        const mySqMemberMid = sess.squareMyMemberMids.get(to) || '';
+        const formatted: FormattedLineMessage[] = [];
+        for (const ev of events) {
+          const payload = asRecord(asRecord(ev)?.payload);
+          const wrap =
+            asRecord(payload?.receiveMessage) ||
+            asRecord(payload?.sendMessage) ||
+            asRecord(payload?.notificationMessage) ||
+            asRecord(payload?.mutateMessage);
+          if (!wrap) continue;
+          const sqMsg = asRecord(wrap.squareMessage);
+          const msg = asRecord(sqMsg?.message);
+          if (!msg) continue;
+          const from = String(msg.from || '');
+          const isMy = Boolean(
+            payload?.sendMessage || (mySqMemberMid && from === mySqMemberMid),
+          );
+          const senderName = String(wrap.senderDisplayName || '') || undefined;
+          const parsed = await decryptAndFormatMessage(sess, msg, true, {
+            isSquare: true,
+            overrideSenderName: senderName,
+            overrideIsMy: isMy,
+          });
+          if (parsed) {
+            const reactStatus = asRecord(sqMsg?.messageReactionStatus);
+            if (reactStatus) {
+              const countMap = asRecord(reactStatus.countByType);
+              const listReact: Array<{ type: ReactionKey; count: number }> = [];
+              if (countMap) {
+                for (const [k, v] of Object.entries(countMap)) {
+                  const key = normalizeReactionKey(k) ?? normalizeReactionKey(Number(k));
+                  const cnt = Number(v || 0);
+                  if (key && cnt > 0) listReact.push({ type: key, count: cnt });
+                }
+              }
+              if (listReact.length > 0) parsed.reactions = listReact;
+              const myR = asRecord(reactStatus.myReaction);
+              const myKey = normalizeReactionKey(myR?.type);
+              if (myKey) parsed.myReaction = myKey;
+            }
+            formatted.push(parsed);
+          }
+        }
+        formatted.sort((a, b) => a.createdTime - b.createdTime);
+        const byId = new Map(formatted.map((m) => [m.id, m]));
+        for (const m of formatted) {
+          if (m.relatedMessageId && byId.has(m.relatedMessageId)) {
+            const ref = byId.get(m.relatedMessageId)!;
+            m.replyPreview = {
+              id: ref.id,
+              senderName: ref.senderName,
+              text: ref.text || `[${ref.kind}]`,
+            };
+          }
+        }
+        res.json({ messages: formatted });
+        return;
+      }
+
       const rawMessages = await sess.client.base.talk.getRecentMessagesV2({
         messageBoxId: to,
         messagesCount: limit,
@@ -1245,13 +1854,78 @@ export function registerLineRoutes(app: Express): void {
       }
       formatted.reverse();
 
+      // Compute read receipts (既読) via talk.getMessageReadRange
+      if (formatted.some((m) => m.isMyMessage)) {
+        try {
+          const readRes = await sess.client.base.talk.getMessageReadRange({
+            chatIds: [to],
+            syncReason: 'AUTO_REPAIR',
+          });
+          const chatRange = Array.isArray(readRes)
+            ? readRes.find((r) => String(r?.chatId || '') === to) || readRes[0]
+            : undefined;
+          const rangesMap = asRecord(chatRange?.ranges);
+          if (rangesMap) {
+            const readerHighWater: Array<{ maxId: bigint | null; maxTime: number }> = [];
+            for (const [readerMid, entriesRaw] of Object.entries(rangesMap)) {
+              if (!readerMid || (sess.profile.mid && readerMid === sess.profile.mid)) continue;
+              const entries = Array.isArray(entriesRaw) ? entriesRaw : [];
+              let maxId: bigint | null = null;
+              let maxTime = 0;
+              for (const entryRaw of entries) {
+                const entry = asRecord(entryRaw);
+                if (!entry) continue;
+                const endId = safeBigInt(entry.endMessageId);
+                if (endId !== null && (maxId === null || endId > maxId)) maxId = endId;
+                const endTime = extractBigIntNumber(entry.endTime);
+                if (endTime > maxTime) maxTime = endTime;
+              }
+              if (maxId !== null || maxTime > 0) {
+                readerHighWater.push({ maxId, maxTime });
+              }
+            }
+
+            if (readerHighWater.length > 0) {
+              for (const m of formatted) {
+                if (!m.isMyMessage) continue;
+                const msgIdBig = safeBigInt(m.id);
+                let count = 0;
+                for (const r of readerHighWater) {
+                  if (msgIdBig !== null && r.maxId !== null) {
+                    if (r.maxId >= msgIdBig) count++;
+                  } else if (m.createdTime > 0 && r.maxTime > 0) {
+                    if (r.maxTime >= m.createdTime) count++;
+                  }
+                }
+                if (count > 0) m.readCount = count;
+              }
+            }
+          }
+        } catch {
+          // ignore read receipt fetch failure gracefully
+        }
+      }
+
+      // Attach reply quote previews by matching relatedMessageId within fetched messages
+      const byId = new Map(formatted.map((m) => [m.id, m]));
+      for (const m of formatted) {
+        if (m.relatedMessageId && byId.has(m.relatedMessageId)) {
+          const ref = byId.get(m.relatedMessageId)!;
+          m.replyPreview = {
+            id: ref.id,
+            senderName: ref.senderName,
+            text: ref.text || `[${ref.kind}]`,
+          };
+        }
+      }
+
       res.json({ messages: formatted });
     } catch (err) {
       res.status(500).json({ error: formatLineError(err) });
     }
   });
 
-  // Send text message
+  // Send text message (supports optional relatedMessageId for replies)
   app.post('/api/line/messages/send', async (req: Request, res: Response) => {
     const sess = getSessionFromReq(req);
     if (!sess) {
@@ -1260,6 +1934,8 @@ export function registerLineRoutes(app: Express): void {
     }
     const to = String(req.body?.to || '').trim();
     const text = String(req.body?.text || '').trim();
+    const relatedRaw = String(req.body?.relatedMessageId || '').trim();
+    const relatedMessageId = isValidMessageId(relatedRaw) ? relatedRaw : undefined;
     if (!isValidMid(to)) {
       res.status(400).json({ error: '送信先が正しくありません。' });
       return;
@@ -1269,11 +1945,39 @@ export function registerLineRoutes(app: Express): void {
       return;
     }
 
+    if (isSquareMid(to)) {
+      try {
+        const sent = await sess.client.base.square.sendMessage({
+          squareChatMid: to,
+          text,
+          ...(relatedMessageId ? { relatedMessageId } : {}),
+        });
+        const sentMsg = asRecord(asRecord(asRecord(sent)?.createdSquareMessage)?.message);
+        res.json({
+          ok: true,
+          message: {
+            id: String(sentMsg?.id || `local-${Date.now()}`),
+            from: sess.squareMyMemberMids.get(to) || sess.profile.mid,
+            text,
+            contentType: 'NONE',
+            kind: 'text',
+            createdTime: extractBigIntNumber(sentMsg?.createdTime) || Date.now(),
+            isMyMessage: true,
+            ...(relatedMessageId ? { relatedMessageId } : {}),
+          } satisfies FormattedLineMessage,
+        });
+      } catch (err) {
+        res.status(500).json({ error: formatLineError(err) });
+      }
+      return;
+    }
+
     try {
       const sent = await sess.client.base.talk.sendMessage({
         to,
         text,
         e2ee: true,
+        ...(relatedMessageId ? { relatedMessageId } : {}),
       });
       const sentRaw = asRecord(sent) || {};
       res.json({
@@ -1286,6 +1990,7 @@ export function registerLineRoutes(app: Express): void {
           kind: 'text',
           createdTime: extractBigIntNumber(sentRaw.createdTime) || Date.now(),
           isMyMessage: true,
+          ...(relatedMessageId ? { relatedMessageId } : {}),
         } satisfies FormattedLineMessage,
       });
     } catch {
@@ -1301,11 +2006,372 @@ export function registerLineRoutes(app: Express): void {
             kind: 'text',
             createdTime: Date.now(),
             isMyMessage: true,
+            ...(relatedMessageId ? { relatedMessageId } : {}),
           } satisfies FormattedLineMessage,
         });
       } catch (err2) {
         res.status(500).json({ error: formatLineError(err2) });
       }
+    }
+  });
+
+  // React to a message (NICE / LOVE / FUN / AMAZING / SAD / OMG / UNDO)
+  app.post('/api/line/messages/react', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const messageId = String(req.body?.messageId || '').trim();
+    const rawReaction = String(req.body?.reaction || '').trim().toUpperCase();
+    if (!isValidMid(to) || !isValidMessageId(messageId)) {
+      res.status(400).json({ error: '対象メッセージが正しくありません。' });
+      return;
+    }
+    if (rawReaction !== 'UNDO' && !VALID_REACTIONS.has(rawReaction)) {
+      res.status(400).json({ error: 'リアクション種別が正しくありません。' });
+      return;
+    }
+
+    try {
+      if (isSquareMid(to)) {
+        const reqSeq = await sess.client.base.getReqseq('sq');
+        await sess.client.base.square.reactToMessage({
+          request: {
+            reqSeq,
+            squareChatMid: to,
+            messageId,
+            reactionType: rawReaction as ReactionKey | 'UNDO',
+          },
+        });
+      } else {
+        const msgIdBig = BigInt(messageId);
+        if (rawReaction === 'UNDO') {
+          const reqSeq = await sess.client.base.getReqseq();
+          await sess.client.base.talk.cancelReaction({
+            cancelReactionRequest: {
+              reqSeq,
+              messageId: msgIdBig,
+            },
+          });
+        } else {
+          await sess.client.base.talk.react({
+            id: msgIdBig,
+            reaction: rawReaction as ReactionKey,
+          });
+        }
+      }
+      res.json({ ok: true, reaction: rawReaction });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Unsend own message (送信取消)
+  app.post('/api/line/messages/unsend', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const messageId = String(req.body?.messageId || '').trim();
+    if (!isValidMid(to) || !isValidMessageId(messageId)) {
+      res.status(400).json({ error: '対象メッセージが正しくありません。' });
+      return;
+    }
+    try {
+      if (isSquareMid(to)) {
+        await sess.client.base.square.unsendMessage({
+          squareChatMid: to,
+          messageId,
+        });
+      } else {
+        const seq = await sess.client.base.getReqseq();
+        await sess.client.base.talk.unsendMessage({
+          seq,
+          messageId,
+        });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Delete message (Square destroyMessage when permitted, otherwise local-only signal)
+  app.post('/api/line/messages/delete', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const messageId = String(req.body?.messageId || '').trim();
+    if (!isValidMid(to) || !isValidMessageId(messageId)) {
+      res.status(400).json({ error: '対象メッセージが正しくありません。' });
+      return;
+    }
+    if (isSquareMid(to)) {
+      try {
+        await sess.client.base.square.destroyMessage({
+          squareChatMid: to,
+          messageId,
+        });
+        res.json({ ok: true, localOnly: false });
+        return;
+      } catch {
+        res.json({ ok: true, localOnly: true });
+        return;
+      }
+    }
+    res.json({ ok: true, localOnly: true });
+  });
+
+  // Save text or sticker to Keep Memo (self chat)
+  app.post('/api/line/messages/keep', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    if (!sess.profile.mid || !isValidMid(sess.profile.mid)) {
+      res.status(400).json({ error: '自分のKeepメモ送信先を取得できませんでした。' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim();
+    const stickerId = String(req.body?.stickerId || '').trim();
+    const packageId = String(req.body?.packageId || '').trim();
+    const version = String(req.body?.version || '1').trim();
+    try {
+      if (/^\d{1,16}$/.test(stickerId) && /^\d{1,16}$/.test(packageId)) {
+        await sess.client.base.talk.sendMessage({
+          to: sess.profile.mid,
+          contentType: 'STICKER',
+          contentMetadata: {
+            STKID: stickerId,
+            STKPKGID: packageId,
+            STKVER: /^\d{1,8}$/.test(version) ? version : '1',
+          },
+        });
+      } else if (text) {
+        await sess.client.base.talk.sendMessage({
+          to: sess.profile.mid,
+          text: text.slice(0, 4000),
+        });
+      } else {
+        res.status(400).json({ error: '保存する内容がありません。' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Report message (Square summary report)
+  app.post('/api/line/messages/report', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const messageId = String(req.body?.messageId || '').trim();
+    if (!isValidMid(to) || !isValidMessageId(messageId)) {
+      res.status(400).json({ error: '対象メッセージが正しくありません。' });
+      return;
+    }
+    if (!isSquareMid(to)) {
+      res.status(400).json({ error: '通常トークの通報は公式LINEアプリから行ってください。' });
+      return;
+    }
+    try {
+      const squareObj = asRecord(sess.client.base.square);
+      if (typeof squareObj?.reportMessageSummary === 'function') {
+        await (squareObj.reportMessageSummary as (arg: unknown) => Promise<unknown>)({
+          request: {
+            squareChatMid: to,
+            messageIdFrom: messageId,
+            messageIdTo: messageId,
+            reportType: 1,
+          },
+        });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // List owned sticker packages (Shop API + recently sent packs + official LINE free fallback)
+  app.get('/api/line/stickers', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+
+    const foundPackages = new Map<string, string>();
+    // 1) Try LINE Shop Thrift endpoints for owned & purchased sticker packs
+    const shopArgs: Parameters<typeof sess.client.base.request.request>[0] = [
+      [11, 2, 'stickershop'],
+      [8, 3, 0],
+      [8, 4, 100],
+      [12, 5, [[11, 1, 'ja'], [11, 2, 'JP']]],
+    ];
+    for (const [path, method] of [
+      ['/SHOP4', 'getPurchasedProducts'],
+      ['/TSHOP4', 'getPurchasedProducts'],
+      ['/SHOP4', 'getOwnedProductSummaries'],
+      ['/TSHOP4', 'getOwnedProductSummaries'],
+    ] as const) {
+      try {
+        const result = await sess.client.base.request.request(shopArgs, method, 4, true, path);
+        collectPackageRefsFromShopResult(result, foundPackages);
+      } catch {
+        // continue to next endpoint
+      }
+    }
+
+    const ownedFromShop = foundPackages.size > 0;
+    // 2) Merge sticker packages the user has actually sent in this session
+    for (const [pkgId, ver] of sess.ownedStickerPackages) {
+      if (!foundPackages.has(pkgId)) foundPackages.set(pkgId, ver);
+    }
+
+    let source: 'owned' | 'mixed' | 'default' = ownedFromShop ? 'owned' : 'mixed';
+    if (foundPackages.size === 0) {
+      source = 'default';
+    }
+
+    const targets: Array<{ id: string; version: string; isDefault?: boolean }> = [];
+    for (const [id, version] of foundPackages) {
+      targets.push({ id, version, isDefault: false });
+    }
+    // Always append official default free packs at the end if owned list is small or empty
+    if (targets.length < 4) {
+      for (const d of DEFAULT_FREE_STICKER_PACKAGES) {
+        if (!foundPackages.has(d.id)) {
+          targets.push({ id: d.id, version: d.version, isDefault: true });
+        }
+      }
+    }
+
+    const resolved = await Promise.all(
+      targets.slice(0, 24).map(async (t): Promise<StickerPackageInfo | null> => {
+        const info = await fetchStickerProductMeta(t.id, t.version);
+        return info ? { ...info, isDefault: Boolean(t.isDefault) } : null;
+      }),
+    );
+    const packages = resolved.filter((p): p is StickerPackageInfo => p !== null);
+    res.json({ packages, source });
+  });
+
+  // Load any specific sticker package by numeric ID or LINE Store URL
+  app.get('/api/line/stickers/package', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const raw = String(req.query.id || '').trim();
+    const urlMatch = /product\/(\d{1,16})/.exec(raw);
+    const pkgId = urlMatch ? urlMatch[1] : raw;
+    if (!/^\d{1,16}$/.test(pkgId)) {
+      res.status(400).json({ error: '有効なスタンプパックID（数字）またはストアURLを入力してください。' });
+      return;
+    }
+    const info = await fetchStickerProductMeta(pkgId, '1');
+    if (!info) {
+      res.status(404).json({ error: 'スタンプパックが見つかりませんでした。' });
+      return;
+    }
+    sess.ownedStickerPackages.set(info.packageId, info.version);
+    res.json({ package: info });
+  });
+
+  // Send a sticker message to Talk or OpenChat
+  app.post('/api/line/messages/sticker', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const packageId = String(req.body?.packageId || '').trim();
+    const stickerId = String(req.body?.stickerId || '').trim();
+    const version = String(req.body?.version || '1').trim();
+
+    if (!isValidMid(to)) {
+      res.status(400).json({ error: '送信先が正しくありません。' });
+      return;
+    }
+    if (!/^\d{1,16}$/.test(packageId) || !/^\d{1,16}$/.test(stickerId)) {
+      res.status(400).json({ error: 'スタンプIDが正しくありません。' });
+      return;
+    }
+    const safeVer = /^\d{1,8}$/.test(version) ? version : '1';
+    const meta = {
+      STKID: stickerId,
+      STKPKGID: packageId,
+      STKVER: safeVer,
+      STKTXT: '',
+      STKOPT: 'D',
+    };
+
+    try {
+      let sentId = `local-${Date.now()}`;
+      let createdTime = Date.now();
+      if (isSquareMid(to)) {
+        const sent = await sess.client.base.square.sendMessage({
+          squareChatMid: to,
+          contentType: 'STICKER',
+          contentMetadata: meta,
+        });
+        const sentMsg = asRecord(asRecord(asRecord(sent)?.createdSquareMessage)?.message);
+        sentId = String(sentMsg?.id || sentId);
+        createdTime = extractBigIntNumber(sentMsg?.createdTime) || createdTime;
+      } else {
+        try {
+          const sent = await sess.client.base.talk.sendMessage({
+            to,
+            contentType: 'STICKER',
+            contentMetadata: meta,
+          });
+          const sentRaw = asRecord(sent) || {};
+          sentId = String(sentRaw.id || sentId);
+          createdTime = extractBigIntNumber(sentRaw.createdTime) || createdTime;
+        } catch {
+          const sent = await sess.client.base.talk.sendMessage({
+            to,
+            contentType: 'STICKER',
+            contentMetadata: { STKID: stickerId, STKPKGID: packageId, STKVER: safeVer },
+          });
+          const sentRaw = asRecord(sent) || {};
+          sentId = String(sentRaw.id || sentId);
+          createdTime = extractBigIntNumber(sentRaw.createdTime) || createdTime;
+        }
+      }
+
+      sess.ownedStickerPackages.set(packageId, safeVer);
+      res.json({
+        ok: true,
+        message: {
+          id: sentId,
+          from: isSquareMid(to) ? sess.squareMyMemberMids.get(to) || sess.profile.mid : sess.profile.mid,
+          text: '[スタンプ]',
+          contentType: 'STICKER',
+          kind: 'sticker',
+          createdTime,
+          isMyMessage: true,
+          stickerUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/sticker.png`,
+          stickerFallbackUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/iPhone/sticker@2x.png`,
+        } satisfies FormattedLineMessage,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
     }
   });
 
@@ -1417,7 +2483,7 @@ export function registerLineRoutes(app: Express): void {
     }
   });
 
-  // Authenticated OBS media download proxy (only numeric LINE message IDs allowed)
+  // Authenticated OBS media download proxy with HTTP Range/206 support (required by iOS Safari <video>)
   app.get('/api/line/media', async (req: Request, res: Response) => {
     const sess = getSessionFromReq(req, true);
     if (!sess) {
@@ -1426,36 +2492,100 @@ export function registerLineRoutes(app: Express): void {
     }
     const messageId = String(req.query.id || '').trim();
     const isPreview = req.query.preview === '1';
+    const rawHint = String(req.query.kind || '').trim().toLowerCase();
+    const hintKind =
+      rawHint === 'video' || rawHint === 'image' || rawHint === 'audio' || rawHint === 'file'
+        ? rawHint
+        : undefined;
     if (!isValidMessageId(messageId)) {
       res.status(400).end();
       return;
     }
-    try {
-      const targetUrl = sess.client.base.obs.getMessageDataUrl(messageId, isPreview, false);
+
+    const rawRange = String(req.headers.range || '').trim();
+    const validRange = /^bytes=\d*-\d*$/.test(rawRange) ? rawRange : '';
+
+    const isSquare = req.query.square === '1';
+    const fetchObs = async (previewFlag: boolean) => {
+      const targetUrl = sess.client.base.obs.getMessageDataUrl(messageId, previewFlag, isSquare);
       const parsed = new URL(targetUrl);
       if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.line-apps.com')) {
-        res.status(400).end();
+        return null;
+      }
+      const headers: Record<string, string> = {
+        accept: '*/*',
+        'x-line-application': sess.client.base.request.systemType,
+        'x-Line-access': sess.client.base.authToken || '',
+      };
+      if (validRange && !previewFlag) headers.Range = validRange;
+      return await sess.client.base.fetch(targetUrl, { headers });
+    };
+
+    try {
+      let upstream = await fetchObs(isPreview);
+      // If thumbnail/preview 404s, automatically retry with full media
+      if (isPreview && (!upstream || upstream.status === 404)) {
+        upstream = await fetchObs(false);
+      }
+      if (!upstream || !upstream.ok) {
+        res.status(upstream?.status === 404 ? 404 : 502).end();
         return;
       }
-      const upstream = await sess.client.base.fetch(targetUrl, {
-        headers: {
-          accept: '*/*',
-          'x-line-application': sess.client.base.request.systemType,
-          'x-Line-access': sess.client.base.authToken || '',
-        },
-      });
-      if (!upstream.ok) {
-        res.status(upstream.status === 404 ? 404 : 502).end();
-        return;
-      }
-      const ct = (upstream.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+
+      const rawCt = (upstream.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
       const buf = Buffer.from(await upstream.arrayBuffer());
+      const ct = sniffMediaMime(buf, rawCt, hintKind);
+
       res.setHeader('Content-Type', ct);
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (!ct.startsWith('image/') && !ct.startsWith('video/') && !ct.startsWith('audio/')) {
         res.setHeader('Content-Disposition', `attachment; filename="line-${messageId}"`);
       }
+
+      // Forward upstream 206 directly
+      const upstreamContentRange = upstream.headers.get('content-range');
+      if (upstream.status === 206 && upstreamContentRange) {
+        res.status(206);
+        res.setHeader('Content-Range', upstreamContentRange);
+        res.setHeader('Content-Length', String(buf.length));
+        res.send(buf);
+        return;
+      }
+
+      // Manually satisfy Range request on 200 buffer so iOS Safari <video> plays smoothly
+      if (validRange && buf.length > 0 && (ct.startsWith('video/') || ct.startsWith('audio/'))) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(validRange);
+        if (match) {
+          const total = buf.length;
+          let start = match[1] ? Number(match[1]) : 0;
+          let end = match[2] ? Number(match[2]) : total - 1;
+          if (!match[1] && match[2]) {
+            // Suffix range: bytes=-N
+            const suffixLen = Number(match[2]);
+            start = Math.max(0, total - suffixLen);
+            end = total - 1;
+          }
+          if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start < total) {
+            end = Math.min(end, total - 1);
+            if (end >= start) {
+              const slice = buf.subarray(start, end + 1);
+              res.status(206);
+              res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+              res.setHeader('Content-Length', String(slice.length));
+              res.send(slice);
+              return;
+            }
+          }
+          res.status(416);
+          res.setHeader('Content-Range', `bytes */${total}`);
+          res.end();
+          return;
+        }
+      }
+
+      res.setHeader('Content-Length', String(buf.length));
       res.send(buf);
     } catch {
       res.status(404).end();
@@ -1471,6 +2601,36 @@ export function registerLineRoutes(app: Express): void {
     }
     try {
       const targetUrl = `https://profile.line-scdn.net${rawPath}/preview`;
+      const upstream = await fetch(targetUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (!upstream.ok) {
+        res.status(404).end();
+        return;
+      }
+      const ct = upstream.headers.get('content-type') || 'image/jpeg';
+      if (!ct.startsWith('image/')) {
+        res.status(415).end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  // Strict OpenChat (Square) icon proxy exclusively for obs.line-scdn.net
+  app.get('/api/line/obs-avatar', async (req: Request, res: Response) => {
+    const hash = String(req.query.hash || '').trim();
+    if (!hash || !/^[A-Za-z0-9_-]{8,140}$/.test(hash)) {
+      res.status(400).end();
+      return;
+    }
+    try {
+      const targetUrl = `https://obs.line-scdn.net/${encodeURIComponent(hash)}/preview`;
       const upstream = await fetch(targetUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0' },
       });

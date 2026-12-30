@@ -1,23 +1,34 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   Copy,
   Download,
   FileText,
+  Flag,
+  Forward,
   Image as ImageIcon,
   KeyRound,
   Loader2,
   Lock,
   LogOut,
   MessageCircle,
+  MessagesSquare,
+  MoreHorizontal,
   Paperclip,
   Phone,
+  Plus,
   RefreshCw,
+  Reply,
+  Scan,
   Search,
   Send,
   Settings,
   ShieldAlert,
+  Smile,
+  TextSelect,
+  Trash2,
   User as UserIcon,
   Users,
   Video,
@@ -53,12 +64,111 @@ interface LineFriend {
 interface LineChat {
   mid: string;
   name: string;
-  type: 'group' | 'direct';
+  type: 'group' | 'direct' | 'square';
   memberCount?: number;
   lastMessage: string;
   lastTime: number;
   unreadCount: number;
   pictureUrl: string;
+}
+
+interface StickerItem {
+  id: string;
+  url: string;
+  fallbackUrl: string;
+}
+
+interface StickerPackage {
+  packageId: string;
+  version: string;
+  title: string;
+  tabIconUrl: string;
+  isDefault?: boolean;
+  stickers: StickerItem[];
+}
+
+interface LineSticon {
+  start: number;
+  end: number;
+  url: string;
+  fallbackUrl: string;
+  alt: string;
+}
+
+type ReactionKey = 'NICE' | 'LOVE' | 'FUN' | 'AMAZING' | 'SAD' | 'OMG';
+
+const REACTION_LIST: Array<{ key: ReactionKey; label: string }> = [
+  { key: 'NICE', label: 'いいね' },
+  { key: 'LOVE', label: 'ラブ' },
+  { key: 'FUN', label: '笑い' },
+  { key: 'AMAZING', label: 'お願い・感動' },
+  { key: 'SAD', label: '悲しい' },
+  { key: 'OMG', label: '驚き' },
+];
+
+function LineReactionFace({ type, size = 34 }: { type: ReactionKey; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" className="block shrink-0">
+      <circle cx="20" cy="20" r="18" fill="#FFFFFF" stroke="#222224" strokeWidth="2.2" />
+      {type === 'NICE' && (
+        <>
+          <rect x="11" y="13" width="7" height="5" rx="1.2" fill="#222224" />
+          <rect x="22" y="13" width="7" height="5" rx="1.2" fill="#222224" />
+          <line x1="18" y1="15.5" x2="22" y2="15.5" stroke="#222224" strokeWidth="1.8" />
+          <path d="M13 24c2.2 3.4 11.8 3.4 14 0" fill="none" stroke="#222224" strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M7.5 23.5c-1.8 0-2.5 1.4-2.5 2.8v6c0 1.4 1 2.2 2.4 2.2h3.6c1.5 0 2.5-1 2.5-2.5v-5.2c0-1.6-1-2.5-2.4-2.5h-.8l.7-3.1c.2-1-.4-1.9-1.4-2-1 0-1.7.7-1.9 1.7l-.5 2.6h-.7z" fill="#FFFFFF" stroke="#222224" strokeWidth="1.8" strokeLinejoin="round" />
+        </>
+      )}
+      {type === 'LOVE' && (
+        <>
+          <path d="M14 19.5c-3.8-2.4-5.4-4.7-4.5-6.9.8-2 3.2-2.2 4.5-.6 1.3-1.6 3.7-1.4 4.5.6.9 2.2-.7 4.5-4.5 6.9z" fill="#E11D48" />
+          <path d="M26 19.5c-3.8-2.4-5.4-4.7-4.5-6.9.8-2 3.2-2.2 4.5-.6 1.3-1.6 3.7-1.4 4.5.6.9 2.2-.7 4.5-4.5 6.9z" fill="#E11D48" />
+          <path d="M14.5 23h11c0 5-2.5 8.5-5.5 8.5S14.5 28 14.5 23z" fill="#F43F5E" stroke="#222224" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M15.6 25.5h8.8" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
+        </>
+      )}
+      {type === 'FUN' && (
+        <>
+          <path d="M10.5 13.5l5.5 2.8-5.5 2.7" fill="none" stroke="#222224" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M29.5 13.5L24 16.3l5.5 2.7" fill="none" stroke="#222224" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M13 22.5h14c0 5.5-3.1 9-7 9s-7-3.5-7-9z" fill="#F43F5E" stroke="#222224" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M14.2 25h11.6" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+        </>
+      )}
+      {type === 'AMAZING' && (
+        <>
+          <ellipse cx="14.5" cy="17" rx="3" ry="3.4" fill="#222224" />
+          <ellipse cx="25.5" cy="17" rx="3" ry="3.4" fill="#222224" />
+          <circle cx="13.5" cy="15.8" r="1.2" fill="#FFFFFF" />
+          <circle cx="24.5" cy="15.8" r="1.2" fill="#FFFFFF" />
+          <circle cx="11" cy="22.5" r="2.2" fill="#FDA4AF" opacity="0.7" />
+          <circle cx="29" cy="22.5" r="2.2" fill="#FDA4AF" opacity="0.7" />
+          <path d="M17.5 23.5c1.3 1.2 3.7 1.2 5 0" fill="none" stroke="#222224" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M17 31.5l1.5-5c.3-1 1.5-1.4 2.2-.8l.7.6.7-.6c.7-.6 1.9-.2 2.2.8l1.5 5" fill="#FFFFFF" stroke="#222224" strokeWidth="1.7" strokeLinejoin="round" />
+        </>
+      )}
+      {type === 'SAD' && (
+        <>
+          <path d="M11 13.5c1.5-.8 3.5-1.2 5-.8" fill="none" stroke="#222224" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M29 13.5c-1.5-.8-3.5-1.2-5-.8" fill="none" stroke="#222224" strokeWidth="1.8" strokeLinecap="round" />
+          <circle cx="14.5" cy="18" r="2.4" fill="#222224" />
+          <circle cx="25.5" cy="18" r="2.4" fill="#222224" />
+          <path d="M12.5 21.5c-1.8 1.5-2.6 3.5-1.6 4.7 1 1.2 3 .8 4-.8l.2-.4" fill="#38BDF8" />
+          <path d="M27.5 21.5c1.8 1.5 2.6 3.5 1.6 4.7-1 1.2-3 .8-4-.8l-.2-.4" fill="#38BDF8" />
+          <path d="M15.5 27.5c2-2.2 7-2.2 9 0" fill="none" stroke="#222224" strokeWidth="2.1" strokeLinecap="round" />
+        </>
+      )}
+      {type === 'OMG' && (
+        <>
+          <ellipse cx="14.5" cy="15.5" rx="3.4" ry="4.4" fill="#FFFFFF" stroke="#222224" strokeWidth="1.8" />
+          <ellipse cx="25.5" cy="15.5" rx="3.4" ry="4.4" fill="#FFFFFF" stroke="#222224" strokeWidth="1.8" />
+          <circle cx="14.5" cy="15.5" r="1.4" fill="#222224" />
+          <circle cx="25.5" cy="15.5" r="1.4" fill="#222224" />
+          <ellipse cx="20" cy="27.5" rx="4.2" ry="5.6" fill="#E11D48" stroke="#222224" strokeWidth="1.8" />
+        </>
+      )}
+    </svg>
+  );
 }
 
 interface LineMessage {
@@ -71,11 +181,25 @@ interface LineMessage {
   kind?: 'text' | 'image' | 'video' | 'audio' | 'file' | 'sticker' | 'location' | 'call' | 'system' | 'encrypted';
   createdTime: number;
   isMyMessage: boolean;
+  readCount?: number;
+  relatedMessageId?: string;
+  replyPreview?: {
+    id: string;
+    senderName?: string;
+    text: string;
+  };
+  reactions?: Array<{ type: ReactionKey; count: number }>;
+  myReaction?: ReactionKey;
+  stickerId?: string;
+  stickerPackageId?: string;
+  stickerVersion?: string;
   stickerUrl?: string;
+  stickerFallbackUrl?: string;
   mediaUrl?: string;
   downloadUrl?: string;
   fileName?: string;
   fileSize?: number;
+  sticons?: LineSticon[];
 }
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -92,6 +216,286 @@ function isSafeMediaUrl(url?: string): boolean {
   if (url.startsWith('/api/line/media?')) return true;
   if (url.startsWith('https://stickershop.line-scdn.net/')) return true;
   return false;
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+const URL_MATCH_RE = /(https?:\/\/[^\s<>"'」』）】〉》]+)/g;
+
+function renderLinkifiedSlice(text: string, keyPrefix: string): React.ReactNode[] {
+  const parts = text.split(URL_MATCH_RE);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (/^https?:\/\//i.test(part)) {
+      // Strip trailing punctuation often attached to Japanese/English prose
+      const trimmed = part.replace(/[.,!?:;)]+$/, '');
+      const trailing = part.slice(trimmed.length);
+      if (trimmed && isSafeHttpUrl(trimmed)) {
+        return (
+          <React.Fragment key={`${keyPrefix}-u-${idx}`}>
+            <a
+              href={trimmed}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-current/60 underline-offset-2 hover:opacity-80 break-all"
+            >
+              {trimmed}
+            </a>
+            {trailing}
+          </React.Fragment>
+        );
+      }
+    }
+    return <React.Fragment key={`${keyPrefix}-t-${idx}`}>{part}</React.Fragment>;
+  });
+}
+
+function SticonInline({ sticon }: { sticon: LineSticon }) {
+  const [stage, setStage] = useState<'primary' | 'fallback' | 'text'>('primary');
+  const src = stage === 'primary' ? sticon.url : sticon.fallbackUrl;
+  if (stage === 'text' || !isSafeMediaUrl(src)) {
+    return <>{sticon.alt}</>;
+  }
+  return (
+    <img
+      src={src}
+      alt={sticon.alt}
+      title={sticon.alt}
+      loading="lazy"
+      onError={() => setStage((s) => (s === 'primary' ? 'fallback' : 'text'))}
+      className="mx-[1px] inline-block h-[1.3em] w-[1.3em] align-[-0.24em] object-contain"
+    />
+  );
+}
+
+function MessageTextContent({ text, sticons }: { text: string; sticons?: LineSticon[] }) {
+  if (!sticons || sticons.length === 0) {
+    return <>{renderLinkifiedSlice(text, 'msg')}</>;
+  }
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  sticons.forEach((s, idx) => {
+    if (s.start < cursor || s.end > text.length || s.end <= s.start) return;
+    if (s.start > cursor) {
+      nodes.push(...renderLinkifiedSlice(text.slice(cursor, s.start), `seg-${idx}`));
+    }
+    nodes.push(<SticonInline key={`stk-${idx}-${s.start}`} sticon={s} />);
+    cursor = s.end;
+  });
+  if (cursor < text.length) {
+    nodes.push(...renderLinkifiedSlice(text.slice(cursor), 'tail'));
+  }
+  return <>{nodes}</>;
+}
+
+function StickerImage({
+  url,
+  fallbackUrl,
+  isMyMessage,
+}: {
+  url?: string;
+  fallbackUrl?: string;
+  isMyMessage: boolean;
+}) {
+  const [stage, setStage] = useState<'primary' | 'fallback' | 'text'>('primary');
+  const src = stage === 'primary' ? url : fallbackUrl;
+  if (stage === 'text' || !isSafeMediaUrl(src)) {
+    return (
+      <span
+        className={`inline-block rounded-2xl px-3.5 py-2 text-[13px] font-medium text-[#4B5563] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+          isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+        }`}
+      >
+        [スタンプ]
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt="スタンプ"
+      loading="lazy"
+      onError={() =>
+        setStage((s) => (s === 'primary' && fallbackUrl ? 'fallback' : 'text'))
+      }
+      className="h-28 w-28 object-contain drop-shadow-sm"
+    />
+  );
+}
+
+function StickerTabIcon({ pkg }: { pkg: StickerPackage }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !isSafeMediaUrl(pkg.tabIconUrl)) {
+    return (
+      <span className="max-w-[56px] truncate text-[10px] font-semibold">
+        {pkg.title.slice(0, 4)}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={pkg.tabIconUrl}
+      alt={pkg.title}
+      title={pkg.title}
+      onError={() => setFailed(true)}
+      className="h-7 w-7 object-contain"
+    />
+  );
+}
+
+function StickerTile({
+  item,
+  sending,
+  disabled,
+  onPick,
+}: {
+  item: StickerItem;
+  sending: boolean;
+  disabled: boolean;
+  onPick: () => void;
+}) {
+  const [stage, setStage] = useState<'primary' | 'fallback' | 'failed'>('primary');
+  const src = stage === 'primary' ? item.url : item.fallbackUrl;
+  if (stage === 'failed' || !isSafeMediaUrl(src)) {
+    return null;
+  }
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onPick}
+      className="relative flex aspect-square items-center justify-center rounded-xl p-1.5 transition-colors hover:bg-[#F3F4F6] active:scale-95 disabled:opacity-50 cursor-pointer"
+      aria-label="スタンプを送信"
+    >
+      <img
+        src={src}
+        alt="スタンプ"
+        loading="lazy"
+        onError={() =>
+          setStage((s) => (s === 'primary' && item.fallbackUrl ? 'fallback' : 'failed'))
+        }
+        className="h-full w-full object-contain"
+      />
+      {sending && (
+        <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-white/70">
+          <Loader2 className="h-4 w-4 animate-spin text-[#06C755]" />
+        </span>
+      )}
+    </button>
+  );
+}
+
+function MediaImage({
+  mediaUrl,
+  downloadUrl,
+  fileName,
+  isMyMessage,
+  onOpen,
+}: {
+  mediaUrl?: string;
+  downloadUrl?: string;
+  fileName?: string;
+  isMyMessage: boolean;
+  onOpen: () => void;
+}) {
+  const [stage, setStage] = useState<'preview' | 'full' | 'failed'>('preview');
+  const src = stage === 'preview' ? mediaUrl : downloadUrl;
+  if (stage === 'failed' || !isSafeMediaUrl(src)) {
+    return (
+      <div
+        className={`flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs text-[#4B5563] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+          isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+        }`}
+      >
+        <ImageIcon className="h-4 w-4 shrink-0 opacity-70" />
+        <span>画像を読み込めませんでした</span>
+        {isSafeMediaUrl(downloadUrl) && (
+          <a
+            href={downloadUrl}
+            download={fileName || 'image.jpg'}
+            className="ml-1 underline font-semibold text-[#047857]"
+          >
+            保存
+          </a>
+        )}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="overflow-hidden rounded-2xl bg-white/80 shadow-sm cursor-pointer"
+    >
+      <img
+        src={src}
+        alt="送信画像"
+        className="max-h-64 max-w-[240px] object-cover"
+        loading="lazy"
+        onError={() =>
+          setStage((s) => (s === 'preview' && isSafeMediaUrl(downloadUrl) ? 'full' : 'failed'))
+        }
+      />
+    </button>
+  );
+}
+
+function VideoBubble({
+  mediaUrl,
+  downloadUrl,
+  isMyMessage,
+}: {
+  mediaUrl?: string;
+  downloadUrl: string;
+  isMyMessage: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div
+        className={`flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+          isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+        }`}
+      >
+        <Video className="h-4 w-4 shrink-0 opacity-75" />
+        <span>動画を再生できませんでした</span>
+        <a
+          href={downloadUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          download="video.mp4"
+          className="ml-1 inline-flex items-center gap-1 rounded-md bg-black/10 px-2 py-1 font-semibold hover:bg-black/20"
+        >
+          <Download className="h-3.5 w-3.5" />
+          開く
+        </a>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`overflow-hidden rounded-2xl shadow-sm ${
+        isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+      }`}
+    >
+      <video
+        src={downloadUrl}
+        poster={isSafeMediaUrl(mediaUrl) ? mediaUrl : undefined}
+        controls
+        playsInline
+        preload="metadata"
+        onError={() => setFailed(true)}
+        className="max-h-64 max-w-[260px] bg-black/90"
+      />
+    </div>
+  );
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -262,14 +666,15 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   // Main client state
   const [mainTab, setMainTab] = useState<MainTab>('chats');
-  const [chatFilter, setChatFilter] = useState<'all' | 'direct' | 'group'>('all');
+  const [chatFilter, setChatFilter] = useState<'all' | 'direct' | 'group' | 'square'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [friends, setFriends] = useState<LineFriend[]>([]);
   const [chats, setChats] = useState<LineChat[]>([]);
+  const [serverTotalUnread, setServerTotalUnread] = useState<number | null>(null);
   const [activeChat, setActiveChat] = useState<{
     mid: string;
     name: string;
-    type: 'group' | 'direct';
+    type: 'group' | 'direct' | 'square';
     memberCount?: number;
     pictureUrl: string;
   } | null>(null);
@@ -287,6 +692,29 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; downloadUrl?: string; name: string } | null>(null);
   const [chatError, setChatError] = useState<string>('');
 
+  // Sticker picker state
+  const [stickerOpen, setStickerOpen] = useState<boolean>(false);
+  const [stickerPackages, setStickerPackages] = useState<StickerPackage[]>([]);
+  const [stickerSource, setStickerSource] = useState<'owned' | 'mixed' | 'default' | ''>('');
+  const [activeStickerPkgId, setActiveStickerPkgId] = useState<string>('');
+  const [loadingStickers, setLoadingStickers] = useState<boolean>(false);
+  const [stickerError, setStickerError] = useState<string>('');
+  const [sendingStickerId, setSendingStickerId] = useState<string>('');
+  const [showAddStickerPkg, setShowAddStickerPkg] = useState<boolean>(false);
+  const [addStickerPkgInput, setAddStickerPkgInput] = useState<string>('');
+  const [addingStickerPkg, setAddingStickerPkg] = useState<boolean>(false);
+
+  // Message action menu, reply, reactions, forward, partial copy, screenshot card
+  const [actionMenuMsg, setActionMenuMsg] = useState<LineMessage | null>(null);
+  const [replyingTo, setReplyingTo] = useState<LineMessage | null>(null);
+  const [partialCopyText, setPartialCopyText] = useState<string | null>(null);
+  const [forwardMsg, setForwardMsg] = useState<LineMessage | null>(null);
+  const [forwardQuery, setForwardQuery] = useState<string>('');
+  const [forwardingTo, setForwardingTo] = useState<string>('');
+  const [screenshotMsg, setScreenshotMsg] = useState<LineMessage | null>(null);
+  const [toastText, setToastText] = useState<string>('');
+  const [hiddenMsgIds, setHiddenMsgIds] = useState<Set<string>>(() => new Set());
+
   // Session export modal
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [sessionExportJson, setSessionExportJson] = useState<string>('');
@@ -299,6 +727,9 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const pwPollRef = useRef<number | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const saveSession = useCallback((sid: string, nextProfile: LineProfile) => {
     setSessionId(sid);
@@ -315,8 +746,13 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     setProfile(null);
     setFriends([]);
     setChats([]);
+    setServerTotalUnread(null);
     setActiveChat(null);
     setMessages([]);
+    setStickerOpen(false);
+    setStickerPackages([]);
+    setStickerSource('');
+    setActiveStickerPkgId('');
     setSettingsOpen(false);
     setSessionExportJson('');
     setSessionAccessToken('');
@@ -582,8 +1018,13 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
         setFriends(Array.isArray(frData.friends) ? frData.friends : []);
       }
       if (chRes.ok) {
-        const chData = (await chRes.json()) as { chats?: LineChat[] };
+        const chData = (await chRes.json()) as { chats?: LineChat[]; totalUnread?: number };
         setChats(Array.isArray(chData.chats) ? chData.chats : []);
+        setServerTotalUnread(
+          typeof chData.totalUnread === 'number' && Number.isFinite(chData.totalUnread)
+            ? chData.totalUnread
+            : null,
+        );
       }
     } catch {
       // keep existing items
@@ -725,6 +1166,258 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
   }, [activeChat, clearPendingAttachment, pendingAttachment, sessionId, uploading]);
 
+  const showToast = useCallback((msg: string) => {
+    setToastText(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastText(''), 2400);
+  }, []);
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setActionMenuMsg(null);
+  }, [activeChat?.mid]);
+
+  const handleReactMessage = useCallback(
+    async (msg: LineMessage, reaction: ReactionKey) => {
+      if (!activeChat || !sessionId || !msg.id) return;
+      const isUndo = msg.myReaction === reaction;
+      const nextReaction = isUndo ? 'UNDO' : reaction;
+      setActionMenuMsg(null);
+
+      // Optimistic UI update
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msg.id) return m;
+          const prevList = [...(m.reactions || [])];
+          if (m.myReaction) {
+            const oldIdx = prevList.findIndex((r) => r.type === m.myReaction);
+            if (oldIdx >= 0) {
+              if (prevList[oldIdx].count <= 1) prevList.splice(oldIdx, 1);
+              else prevList[oldIdx] = { ...prevList[oldIdx], count: prevList[oldIdx].count - 1 };
+            }
+          }
+          if (!isUndo) {
+            const newIdx = prevList.findIndex((r) => r.type === reaction);
+            if (newIdx >= 0) prevList[newIdx] = { ...prevList[newIdx], count: prevList[newIdx].count + 1 };
+            else prevList.push({ type: reaction, count: 1 });
+          }
+          return {
+            ...m,
+            reactions: prevList.length > 0 ? prevList : undefined,
+            myReaction: isUndo ? undefined : reaction,
+          };
+        }),
+      );
+
+      try {
+        const res = await fetch('/api/line/messages/react', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({ to: activeChat.mid, messageId: msg.id, reaction: nextReaction }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || 'リアクション送信に失敗しました。');
+        }
+        showToast(isUndo ? 'リアクションを取り消しました' : 'リアクションを送信しました');
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : 'リアクション送信に失敗しました。');
+        void loadMessages(activeChat.mid, false);
+      }
+    },
+    [activeChat, loadMessages, sessionId, showToast],
+  );
+
+  const handleCopyMessageText = useCallback(
+    async (msg: LineMessage) => {
+      setActionMenuMsg(null);
+      try {
+        await navigator.clipboard.writeText(msg.text || '');
+        showToast('コピーしました');
+      } catch {
+        setPartialCopyText(msg.text || '');
+      }
+    },
+    [showToast],
+  );
+
+  const handleKeepMemo = useCallback(
+    async (msg: LineMessage) => {
+      setActionMenuMsg(null);
+      if (!sessionId) return;
+      try {
+        const res = await fetch('/api/line/messages/keep', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({
+            text: msg.kind === 'sticker' ? '' : msg.text,
+            stickerId: msg.stickerId,
+            packageId: msg.stickerPackageId,
+            version: msg.stickerVersion,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) throw new Error(data.error || 'Keepメモ保存に失敗しました。');
+        showToast('Keepメモに保存しました');
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : 'Keepメモ保存に失敗しました。');
+      }
+    },
+    [sessionId, showToast],
+  );
+
+  const handleSaveAsNote = useCallback(
+    async (msg: LineMessage) => {
+      setActionMenuMsg(null);
+      if (!sessionId) return;
+      const noteText = `[ノートメモ]\n${msg.senderName ? `${msg.senderName}: ` : ''}${msg.text}`;
+      try {
+        const res = await fetch('/api/line/messages/keep', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({ text: noteText }),
+        });
+        if (!res.ok) throw new Error('メモ保存に失敗しました。');
+        showToast('Keepメモ（ノート）に保存しました');
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : 'メモ保存に失敗しました。');
+      }
+    },
+    [sessionId, showToast],
+  );
+
+  const handleUnsendOrDelete = useCallback(
+    async (msg: LineMessage) => {
+      setActionMenuMsg(null);
+      if (!activeChat || !sessionId || !msg.id) return;
+      try {
+        const endpoint = msg.isMyMessage ? '/api/line/messages/unsend' : '/api/line/messages/delete';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({ to: activeChat.mid, messageId: msg.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { localOnly?: boolean; error?: string };
+        if (!res.ok) throw new Error(data.error || '削除できませんでした。');
+        if (msg.isMyMessage) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === msg.id
+                ? { ...m, kind: 'system', text: 'メッセージの送信を取り消しました' }
+                : m,
+            ),
+          );
+          showToast('送信を取り消しました');
+        } else {
+          setHiddenMsgIds((prev) => new Set([...prev, msg.id]));
+          showToast(data.localOnly ? '画面から削除しました' : 'メッセージを削除しました');
+        }
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : '削除できませんでした。');
+      }
+    },
+    [activeChat, sessionId, showToast],
+  );
+
+  const handleReportMessage = useCallback(
+    async (msg: LineMessage) => {
+      setActionMenuMsg(null);
+      if (!activeChat || !sessionId || !msg.id) return;
+      try {
+        const res = await fetch('/api/line/messages/report', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({ to: activeChat.mid, messageId: msg.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) throw new Error(data.error || '通報できませんでした。');
+        showToast('通報を送信しました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '通報できませんでした。');
+      }
+    },
+    [activeChat, sessionId, showToast],
+  );
+
+  const handleStartReply = useCallback((msg: LineMessage) => {
+    setActionMenuMsg(null);
+    setReplyingTo(msg);
+    window.setTimeout(() => composerInputRef.current?.focus(), 60);
+  }, []);
+
+  const handleForwardSend = useCallback(
+    async (targetMid: string, targetName: string) => {
+      if (!forwardMsg || !sessionId || forwardingTo) return;
+      setForwardingTo(targetMid);
+      try {
+        if (forwardMsg.kind === 'sticker' && forwardMsg.stickerId && forwardMsg.stickerPackageId) {
+          const res = await fetch('/api/line/messages/sticker', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-line-session': sessionId,
+            },
+            body: JSON.stringify({
+              to: targetMid,
+              packageId: forwardMsg.stickerPackageId,
+              stickerId: forwardMsg.stickerId,
+              version: forwardMsg.stickerVersion || '1',
+            }),
+          });
+          if (!res.ok) throw new Error('転送に失敗しました。');
+        } else {
+          const res = await fetch('/api/line/messages/send', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-line-session': sessionId,
+            },
+            body: JSON.stringify({ to: targetMid, text: forwardMsg.text || '' }),
+          });
+          if (!res.ok) throw new Error('転送に失敗しました。');
+        }
+        setForwardMsg(null);
+        setForwardQuery('');
+        showToast(`${targetName} に転送しました`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '転送に失敗しました。');
+      } finally {
+        setForwardingTo('');
+      }
+    },
+    [forwardMsg, forwardingTo, sessionId, showToast],
+  );
+
+  const startLongPress = (msg: LineMessage) => {
+    if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      setActionMenuMsg(msg);
+      longPressTimerRef.current = null;
+    }, 450);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (pendingAttachment && !uploading) {
@@ -733,6 +1426,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
     const text = composerText.trim();
     if (!text || !activeChat || !sessionId || sending) return;
+    const replyTarget = replyingTo;
     setSending(true);
     setChatError('');
     try {
@@ -742,21 +1436,37 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
           'Content-Type': 'application/json',
           'x-line-session': sessionId,
         },
-        body: JSON.stringify({ to: activeChat.mid, text }),
+        body: JSON.stringify({
+          to: activeChat.mid,
+          text,
+          ...(replyTarget?.id ? { relatedMessageId: replyTarget.id } : {}),
+        }),
       });
       const data = (await res.json()) as { message?: LineMessage; error?: string };
       if (!res.ok || !data.message) {
         throw new Error(data.error || '送信に失敗しました。');
       }
+      const nextMsg: LineMessage = replyTarget
+        ? {
+            ...data.message,
+            relatedMessageId: replyTarget.id,
+            replyPreview: {
+              id: replyTarget.id,
+              senderName: replyTarget.senderName || (activeChat.type === 'direct' ? activeChat.name : undefined),
+              text: replyTarget.text || `[${replyTarget.kind}]`,
+            },
+          }
+        : data.message;
       setComposerText('');
-      setMessages((prev) => [...prev, data.message!]);
+      setReplyingTo(null);
+      setMessages((prev) => [...prev, nextMsg]);
       setChats((prev) => {
         const idx = prev.findIndex((c) => c.mid === activeChat.mid);
         if (idx === -1) return prev;
         const updated = {
           ...prev[idx],
           lastMessage: text,
-          lastTime: data.message!.createdTime,
+          lastTime: nextMsg.createdTime,
         };
         return [updated, ...prev.filter((_, i) => i !== idx)];
       });
@@ -764,6 +1474,115 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
       setChatError(err instanceof Error ? err.message : '送信に失敗しました。');
     } finally {
       setSending(false);
+    }
+  };
+
+  const loadStickers = useCallback(async () => {
+    if (!sessionId || !profile) return;
+    setLoadingStickers(true);
+    setStickerError('');
+    try {
+      const res = await fetch('/api/line/stickers', {
+        headers: { 'x-line-session': sessionId },
+      });
+      if (res.status === 401) {
+        clearSession();
+        return;
+      }
+      const data = (await res.json()) as {
+        packages?: StickerPackage[];
+        source?: 'owned' | 'mixed' | 'default';
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'スタンプ一覧を読み込めませんでした。');
+      }
+      const list = Array.isArray(data.packages) ? data.packages : [];
+      setStickerPackages(list);
+      setStickerSource(data.source || 'default');
+      setActiveStickerPkgId((prev) =>
+        prev && list.some((p) => p.packageId === prev) ? prev : list[0]?.packageId || '',
+      );
+    } catch (err) {
+      setStickerError(err instanceof Error ? err.message : 'スタンプの読み込みに失敗しました。');
+    } finally {
+      setLoadingStickers(false);
+    }
+  }, [clearSession, profile, sessionId]);
+
+  useEffect(() => {
+    if (stickerOpen && stickerPackages.length === 0 && !loadingStickers && sessionId && profile) {
+      void loadStickers();
+    }
+  }, [stickerOpen, stickerPackages.length, loadingStickers, sessionId, profile, loadStickers]);
+
+  const handleAddStickerPackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = addStickerPkgInput.trim();
+    if (!raw || !sessionId || addingStickerPkg) return;
+    setAddingStickerPkg(true);
+    setStickerError('');
+    try {
+      const res = await fetch(`/api/line/stickers/package?id=${encodeURIComponent(raw)}`, {
+        headers: { 'x-line-session': sessionId },
+      });
+      const data = (await res.json()) as { package?: StickerPackage; error?: string };
+      if (!res.ok || !data.package) {
+        throw new Error(data.error || 'スタンプパックを追加できませんでした。');
+      }
+      const pkg = data.package;
+      setStickerPackages((prev) => {
+        if (prev.some((p) => p.packageId === pkg.packageId)) return prev;
+        return [pkg, ...prev];
+      });
+      setActiveStickerPkgId(pkg.packageId);
+      setAddStickerPkgInput('');
+      setShowAddStickerPkg(false);
+    } catch (err) {
+      setStickerError(err instanceof Error ? err.message : 'スタンプパックの追加に失敗しました。');
+    } finally {
+      setAddingStickerPkg(false);
+    }
+  };
+
+  const handleSendSticker = async (pkg: StickerPackage, item: StickerItem) => {
+    if (!activeChat || !sessionId || sendingStickerId) return;
+    setSendingStickerId(item.id);
+    setChatError('');
+    setStickerError('');
+    try {
+      const res = await fetch('/api/line/messages/sticker', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-line-session': sessionId,
+        },
+        body: JSON.stringify({
+          to: activeChat.mid,
+          packageId: pkg.packageId,
+          stickerId: item.id,
+          version: pkg.version,
+        }),
+      });
+      const data = (await res.json()) as { message?: LineMessage; error?: string };
+      if (!res.ok || !data.message) {
+        throw new Error(data.error || 'スタンプの送信に失敗しました。');
+      }
+      setMessages((prev) => [...prev, data.message!]);
+      setChats((prev) => {
+        const idx = prev.findIndex((c) => c.mid === activeChat.mid);
+        if (idx === -1) return prev;
+        const updated = {
+          ...prev[idx],
+          lastMessage: '[スタンプ]',
+          lastTime: data.message!.createdTime,
+        };
+        return [updated, ...prev.filter((_, i) => i !== idx)];
+      });
+    } catch (err) {
+      setStickerError(err instanceof Error ? err.message : 'スタンプの送信に失敗しました。');
+    } finally {
+      setSendingStickerId('');
     }
   };
 
@@ -839,9 +1658,38 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
   };
 
+  const unreadByType = useMemo(() => {
+    let direct = 0;
+    let group = 0;
+    let square = 0;
+    for (const c of chats) {
+      const n = c.unreadCount || 0;
+      if (c.type === 'direct') direct += n;
+      else if (c.type === 'group') group += n;
+      else if (c.type === 'square') square += n;
+    }
+    return {
+      all: direct + group + square,
+      direct,
+      group,
+      square,
+    };
+  }, [chats]);
+
   const totalUnread = useMemo(
-    () => chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
-    [chats],
+    () =>
+      serverTotalUnread !== null
+        ? Math.max(serverTotalUnread, unreadByType.all)
+        : unreadByType.all,
+    [serverTotalUnread, unreadByType.all],
+  );
+
+  const activeStickerPackage = useMemo(
+    () =>
+      stickerPackages.find((p) => p.packageId === activeStickerPkgId) ||
+      stickerPackages[0] ||
+      null,
+    [activeStickerPkgId, stickerPackages],
   );
 
   const filteredFriends = useMemo(() => {
@@ -1198,6 +2046,11 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
         <div className="flex items-center gap-2">
           <LineLogoMark size={26} />
           <span className="text-[15px] font-bold tracking-tight text-[#111827]">LINE</span>
+          {totalUnread > 0 && (
+            <span className="rounded-full bg-[#EF4444] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+              {totalUnread > 99 ? '99+' : totalUnread}
+            </span>
+          )}
         </div>
         <ServiceSwitcher activeApp={activeApp} onSwitchApp={onSwitchApp} />
       </header>
@@ -1292,25 +2145,31 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
               </button>
             </div>
             {mainTab === 'chats' && (
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#F3F4F6] p-0.5 text-[11px] font-semibold">
+              <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-[#F3F4F6] p-0.5 text-[10.5px] font-semibold">
                 {(
                   [
-                    { id: 'all', label: 'すべて' },
-                    { id: 'direct', label: '友だち' },
-                    { id: 'group', label: 'グループ' },
+                    { id: 'all', label: 'すべて', unread: totalUnread },
+                    { id: 'direct', label: '友だち', unread: unreadByType.direct },
+                    { id: 'group', label: 'グループ', unread: unreadByType.group },
+                    { id: 'square', label: 'オプチャ', unread: unreadByType.square },
                   ] as const
                 ).map((f) => (
                   <button
                     key={f.id}
                     type="button"
                     onClick={() => setChatFilter(f.id)}
-                    className={`rounded-md py-1 transition-colors cursor-pointer ${
+                    className={`flex items-center justify-center gap-0.5 rounded-md px-0.5 py-1 transition-colors whitespace-nowrap cursor-pointer ${
                       chatFilter === f.id
                         ? 'bg-white text-[#111827] shadow-xs'
                         : 'text-[#6B7280] hover:text-[#111827]'
                     }`}
                   >
-                    {f.label}
+                    <span>{f.label}</span>
+                    {f.unread > 0 && (
+                      <span className="rounded-full bg-[#06C755] px-1 text-[9px] font-bold leading-[14px] text-white tabular-nums">
+                        {f.unread > 99 ? '99+' : f.unread}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1396,15 +2255,20 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                       src={c.pictureUrl}
                       name={c.name}
                       size={44}
-                      isGroup={c.type === 'group'}
+                      isGroup={c.type === 'group' || c.type === 'square'}
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="truncate text-[13.5px] font-semibold text-[#111827]">
-                          {c.name}
+                        <span className="flex min-w-0 items-center gap-1 truncate text-[13.5px] font-semibold text-[#111827]">
+                          <span className="truncate">{c.name}</span>
                           {c.memberCount && c.memberCount > 0 && (
-                            <span className="ml-1 text-xs font-normal text-[#6B7280]">
+                            <span className="shrink-0 text-xs font-normal text-[#6B7280]">
                               ({c.memberCount})
+                            </span>
+                          )}
+                          {c.type === 'square' && (
+                            <span className="shrink-0 rounded bg-[#E0F2FE] px-1 py-0.5 text-[9px] font-bold leading-none text-[#0369A1]">
+                              OC
                             </span>
                           )}
                         </span>
@@ -1532,14 +2396,19 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                     src={activeChat.pictureUrl}
                     name={activeChat.name}
                     size={36}
-                    isGroup={activeChat.type === 'group'}
+                    isGroup={activeChat.type === 'group' || activeChat.type === 'square'}
                   />
                   <div className="min-w-0">
-                    <div className="truncate text-[15px] font-bold leading-tight text-[#111827]">
-                      {activeChat.name}
+                    <div className="flex items-center gap-1.5 truncate text-[15px] font-bold leading-tight text-[#111827]">
+                      <span className="truncate">{activeChat.name}</span>
                       {activeChat.memberCount && activeChat.memberCount > 0 && (
-                        <span className="ml-1 text-xs font-medium text-[#1F2937]/75">
+                        <span className="shrink-0 text-xs font-medium text-[#1F2937]/75">
                           ({activeChat.memberCount})
+                        </span>
+                      )}
+                      {activeChat.type === 'square' && (
+                        <span className="shrink-0 rounded bg-white/75 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#0369A1]">
+                          オプチャ
                         </span>
                       )}
                     </div>
@@ -1571,166 +2440,258 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                     まだメッセージはありません
                   </div>
                 ) : (
-                  messages.map((m) => {
-                    if (m.kind === 'system') {
+                  messages
+                    .filter((m) => !hiddenMsgIds.has(m.id))
+                    .map((m) => {
+                      if (m.kind === 'system') {
+                        return (
+                          <div key={m.id || `${m.createdTime}-${m.text}`} className="flex justify-center py-1">
+                            <span className="rounded-full bg-black/20 px-3 py-1 text-[11px] font-medium text-white">
+                              {m.text}
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      const senderDisplayName =
+                        m.senderName || (activeChat.type === 'direct' ? activeChat.name : 'メンバー');
+                      const senderPic =
+                        m.senderPictureUrl || (activeChat.type === 'direct' ? activeChat.pictureUrl : '');
+
                       return (
-                        <div key={m.id || `${m.createdTime}-${m.text}`} className="flex justify-center py-1">
-                          <span className="rounded-full bg-black/20 px-3 py-1 text-[11px] font-medium text-white">
-                            {m.text}
-                          </span>
+                        <div
+                          key={m.id || `${m.createdTime}-${m.text}`}
+                          className={`group flex items-end gap-1.5 ${
+                            m.isMyMessage ? 'justify-end' : 'justify-start'
+                          }`}
+                        >
+                          {!m.isMyMessage && (
+                            <Avatar src={senderPic} name={senderDisplayName} size={32} />
+                          )}
+                          {m.isMyMessage && (
+                            <div className="flex shrink-0 items-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setActionMenuMsg(m)}
+                                aria-label="メッセージメニュー"
+                                className="mb-0.5 flex h-6 w-6 items-center justify-center rounded-full text-[#1F2937]/60 opacity-0 transition-opacity hover:bg-black/10 group-hover:opacity-100 cursor-pointer"
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </button>
+                              <div className="flex shrink-0 flex-col items-end text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
+                                {activeChat.type !== 'square' && m.readCount && m.readCount > 0 ? (
+                                  <span className="font-semibold">
+                                    {activeChat.type === 'group' ? `既読 ${m.readCount}` : '既読'}
+                                  </span>
+                                ) : null}
+                                <span>{formatMessageTime(m.createdTime)}</span>
+                              </div>
+                            </div>
+                          )}
+                          <div
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setActionMenuMsg(m);
+                            }}
+                            onTouchStart={() => startLongPress(m)}
+                            onTouchEnd={cancelLongPress}
+                            onTouchMove={cancelLongPress}
+                            className={`flex max-w-[74%] flex-col select-none sm:select-text ${
+                              m.isMyMessage ? 'items-end' : 'items-start'
+                            }`}
+                          >
+                            {!m.isMyMessage && (activeChat.type === 'group' || activeChat.type === 'square') && (
+                              <span className="mb-0.5 px-1 text-[11px] font-semibold text-[#1F2937]/85">
+                                {senderDisplayName}
+                              </span>
+                            )}
+
+                            {/* Reply Quote Preview */}
+                            {m.replyPreview && (
+                              <div
+                                className={`mb-1 max-w-full rounded-xl border-l-2 border-[#06C755] px-2.5 py-1 text-[11px] ${
+                                  m.isMyMessage ? 'bg-[#73C440]/85 text-[#111827]' : 'bg-white/75 text-[#374151]'
+                                }`}
+                              >
+                                {m.replyPreview.senderName && (
+                                  <div className="truncate font-semibold">{m.replyPreview.senderName}</div>
+                                )}
+                                <div className="truncate opacity-85">{m.replyPreview.text}</div>
+                              </div>
+                            )}
+
+                            {m.kind === 'sticker' ? (
+                              <StickerImage
+                                url={m.stickerUrl}
+                                fallbackUrl={m.stickerFallbackUrl}
+                                isMyMessage={m.isMyMessage}
+                              />
+                            ) : m.kind === 'image' ? (
+                              <MediaImage
+                                mediaUrl={m.mediaUrl}
+                                downloadUrl={m.downloadUrl}
+                                fileName={m.fileName}
+                                isMyMessage={m.isMyMessage}
+                                onOpen={() =>
+                                  setLightboxMedia({
+                                    url: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl! : m.mediaUrl!,
+                                    downloadUrl: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl : undefined,
+                                    name: m.fileName || '画像',
+                                  })
+                                }
+                              />
+                            ) : m.kind === 'video' && isSafeMediaUrl(m.downloadUrl) ? (
+                              <VideoBubble
+                                mediaUrl={m.mediaUrl}
+                                downloadUrl={m.downloadUrl!}
+                                isMyMessage={m.isMyMessage}
+                              />
+                            ) : m.kind === 'audio' && isSafeMediaUrl(m.downloadUrl) ? (
+                              <div
+                                className={`rounded-2xl px-3 py-2 shadow-sm ${
+                                  m.isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+                                }`}
+                              >
+                                <audio src={m.downloadUrl} controls className="h-8 max-w-[220px]" />
+                              </div>
+                            ) : m.kind === 'file' ? (
+                              <div
+                                className={`flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                  m.isMyMessage
+                                    ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                    : 'rounded-tl-[4px] bg-white'
+                                }`}
+                              >
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/10">
+                                  <FileText className="h-5 w-5" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-[13px] font-semibold">
+                                    {m.fileName || m.text}
+                                  </div>
+                                  {m.fileSize ? (
+                                    <div className="text-[11px] opacity-75">{formatFileSize(m.fileSize)}</div>
+                                  ) : null}
+                                </div>
+                                {isSafeMediaUrl(m.downloadUrl) && (
+                                  <a
+                                    href={m.downloadUrl}
+                                    download={m.fileName || 'file'}
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/10 hover:bg-black/20"
+                                    aria-label="ダウンロード"
+                                  >
+                                    <Download className="h-4 w-4" />
+                                  </a>
+                                )}
+                              </div>
+                            ) : m.kind === 'call' ? (
+                              <div
+                                className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[13px] font-medium text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                  m.isMyMessage
+                                    ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                    : 'rounded-tl-[4px] bg-white'
+                                }`}
+                              >
+                                <Phone className="h-4 w-4" />
+                                <span>{m.text}</span>
+                              </div>
+                            ) : m.kind === 'encrypted' ? (
+                              <div
+                                className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[12.5px] text-[#4B5563] italic shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                  m.isMyMessage
+                                    ? 'rounded-tr-[4px] bg-[#8DE055]/85'
+                                    : 'rounded-tl-[4px] bg-white/90'
+                                }`}
+                              >
+                                <Lock className="h-3.5 w-3.5 shrink-0" />
+                                <span>{m.text}</span>
+                              </div>
+                            ) : (
+                              <div
+                                className={`whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 text-[14px] leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                  m.isMyMessage
+                                    ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                    : 'rounded-tl-[4px] bg-white'
+                                }`}
+                              >
+                                <MessageTextContent text={m.text} sticons={m.sticons} />
+                              </div>
+                            )}
+
+                            {/* Reaction Pills */}
+                            {m.reactions && m.reactions.length > 0 && (
+                              <div
+                                className={`mt-1 flex flex-wrap gap-1 ${
+                                  m.isMyMessage ? 'justify-end' : 'justify-start'
+                                }`}
+                              >
+                                {m.reactions.map((r) => {
+                                  const mine = m.myReaction === r.type;
+                                  return (
+                                    <button
+                                      key={r.type}
+                                      type="button"
+                                      onClick={() => void handleReactMessage(m, r.type)}
+                                      className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold shadow-xs transition-colors cursor-pointer ${
+                                        mine
+                                          ? 'border-[#06C755] bg-[#ECFDF3] text-[#047857]'
+                                          : 'border-white/70 bg-white/90 text-[#374151] hover:bg-white'
+                                      }`}
+                                    >
+                                      <LineReactionFace type={r.type} size={15} />
+                                      <span className="tabular-nums">{r.count}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                          {!m.isMyMessage && (
+                            <div className="flex shrink-0 items-end gap-1">
+                              <div className="shrink-0 text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
+                                {formatMessageTime(m.createdTime)}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setActionMenuMsg(m)}
+                                aria-label="メッセージメニュー"
+                                className="mb-0.5 flex h-6 w-6 items-center justify-center rounded-full text-[#1F2937]/60 opacity-0 transition-opacity hover:bg-black/10 group-hover:opacity-100 cursor-pointer"
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
-                    }
-
-                    const senderDisplayName =
-                      m.senderName || (activeChat.type === 'direct' ? activeChat.name : 'メンバー');
-                    const senderPic =
-                      m.senderPictureUrl || (activeChat.type === 'direct' ? activeChat.pictureUrl : '');
-
-                    return (
-                      <div
-                        key={m.id || `${m.createdTime}-${m.text}`}
-                        className={`flex items-end gap-1.5 ${
-                          m.isMyMessage ? 'justify-end' : 'justify-start'
-                        }`}
-                      >
-                        {!m.isMyMessage && (
-                          <Avatar src={senderPic} name={senderDisplayName} size={32} />
-                        )}
-                        {m.isMyMessage && (
-                          <div className="flex shrink-0 flex-col items-end text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
-                            <span>{formatMessageTime(m.createdTime)}</span>
-                          </div>
-                        )}
-                        <div className={`flex max-w-[74%] flex-col ${m.isMyMessage ? 'items-end' : 'items-start'}`}>
-                          {!m.isMyMessage && activeChat.type === 'group' && (
-                            <span className="mb-0.5 px-1 text-[11px] font-semibold text-[#1F2937]/85">
-                              {senderDisplayName}
-                            </span>
-                          )}
-
-                          {m.kind === 'sticker' && isSafeMediaUrl(m.stickerUrl) ? (
-                            <img
-                              src={m.stickerUrl}
-                              alt="スタンプ"
-                              className="h-28 w-28 object-contain drop-shadow-sm"
-                              loading="lazy"
-                            />
-                          ) : m.kind === 'image' && isSafeMediaUrl(m.mediaUrl) ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setLightboxMedia({
-                                  url: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl! : m.mediaUrl!,
-                                  downloadUrl: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl : undefined,
-                                  name: m.fileName || '画像',
-                                })
-                              }
-                              className="overflow-hidden rounded-2xl bg-white/80 shadow-sm cursor-pointer"
-                            >
-                              <img
-                                src={m.mediaUrl}
-                                alt="送信画像"
-                                className="max-h-64 max-w-[240px] object-cover"
-                                loading="lazy"
-                              />
-                            </button>
-                          ) : m.kind === 'video' && isSafeMediaUrl(m.downloadUrl) ? (
-                            <div
-                              className={`overflow-hidden rounded-2xl shadow-sm ${
-                                m.isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
-                              }`}
-                            >
-                              <video
-                                src={m.downloadUrl}
-                                poster={isSafeMediaUrl(m.mediaUrl) ? m.mediaUrl : undefined}
-                                controls
-                                className="max-h-64 max-w-[260px]"
-                              />
-                            </div>
-                          ) : m.kind === 'audio' && isSafeMediaUrl(m.downloadUrl) ? (
-                            <div
-                              className={`rounded-2xl px-3 py-2 shadow-sm ${
-                                m.isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
-                              }`}
-                            >
-                              <audio src={m.downloadUrl} controls className="h-8 max-w-[220px]" />
-                            </div>
-                          ) : m.kind === 'file' ? (
-                            <div
-                              className={`flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
-                                m.isMyMessage
-                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
-                                  : 'rounded-tl-[4px] bg-white'
-                              }`}
-                            >
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/10">
-                                <FileText className="h-5 w-5" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-[13px] font-semibold">
-                                  {m.fileName || m.text}
-                                </div>
-                                {m.fileSize ? (
-                                  <div className="text-[11px] opacity-75">{formatFileSize(m.fileSize)}</div>
-                                ) : null}
-                              </div>
-                              {isSafeMediaUrl(m.downloadUrl) && (
-                                <a
-                                  href={m.downloadUrl}
-                                  download={m.fileName || 'file'}
-                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/10 hover:bg-black/20"
-                                  aria-label="ダウンロード"
-                                >
-                                  <Download className="h-4 w-4" />
-                                </a>
-                              )}
-                            </div>
-                          ) : m.kind === 'call' ? (
-                            <div
-                              className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[13px] font-medium text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
-                                m.isMyMessage
-                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
-                                  : 'rounded-tl-[4px] bg-white'
-                              }`}
-                            >
-                              <Phone className="h-4 w-4" />
-                              <span>{m.text}</span>
-                            </div>
-                          ) : m.kind === 'encrypted' ? (
-                            <div
-                              className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[12.5px] text-[#4B5563] italic shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
-                                m.isMyMessage
-                                  ? 'rounded-tr-[4px] bg-[#8DE055]/85'
-                                  : 'rounded-tl-[4px] bg-white/90'
-                              }`}
-                            >
-                              <Lock className="h-3.5 w-3.5 shrink-0" />
-                              <span>{m.text}</span>
-                            </div>
-                          ) : (
-                            <div
-                              className={`whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 text-[14px] leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
-                                m.isMyMessage
-                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
-                                  : 'rounded-tl-[4px] bg-white'
-                              }`}
-                            >
-                              {m.text}
-                            </div>
-                          )}
-                        </div>
-                        {!m.isMyMessage && (
-                          <div className="shrink-0 text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
-                            {formatMessageTime(m.createdTime)}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
+                    })
                 )}
                 <div ref={msgEndRef} />
               </div>
+
+              {/* Reply Target Bar */}
+              {replyingTo && (
+                <div className="flex shrink-0 items-center gap-2 border-t border-[#E5E7EB] bg-[#F3F4F6] px-3 py-1.5">
+                  <Reply className="h-4 w-4 shrink-0 text-[#06C755]" />
+                  <div className="min-w-0 flex-1 border-l-2 border-[#06C755] pl-2">
+                    <div className="truncate text-[11px] font-bold text-[#111827]">
+                      {replyingTo.isMyMessage
+                        ? '自分のメッセージにリプライ'
+                        : `${replyingTo.senderName || activeChat.name} にリプライ`}
+                    </div>
+                    <div className="truncate text-[11px] text-[#6B7280]">
+                      {replyingTo.text || `[${replyingTo.kind}]`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    aria-label="リプライをキャンセル"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#E5E7EB] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
 
               {/* Pending Attachment Preview Bar */}
               {pendingAttachment && (
@@ -1769,7 +2730,132 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 </div>
               )}
 
-              {/* Message Composer with Image & File Upload */}
+              {/* Sticker Picker Panel */}
+              {stickerOpen && (
+                <div className="flex max-h-[300px] shrink-0 flex-col border-t border-[#E5E7EB] bg-white">
+                  {/* Top Package Tabs */}
+                  <div className="flex items-center gap-1 border-b border-[#F3F4F6] px-2 py-1">
+                    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                      {stickerPackages.map((pkg) => {
+                        const selected = activeStickerPackage?.packageId === pkg.packageId;
+                        return (
+                          <button
+                            key={pkg.packageId}
+                            type="button"
+                            onClick={() => setActiveStickerPkgId(pkg.packageId)}
+                            title={pkg.title}
+                            className={`flex h-9 shrink-0 items-center justify-center rounded-lg px-2 transition-colors cursor-pointer ${
+                              selected ? 'bg-[#ECFDF3] ring-1 ring-[#06C755]/40' : 'hover:bg-[#F3F4F6]'
+                            }`}
+                          >
+                            <StickerTabIcon pkg={pkg} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddStickerPkg((v) => !v)}
+                      title="パックID / URLで追加"
+                      aria-label="パックIDで追加"
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                        showAddStickerPkg
+                          ? 'bg-[#ECFDF3] text-[#047857]'
+                          : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]'
+                      }`}
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadStickers()}
+                      title="スタンプを再取得"
+                      aria-label="スタンプを再取得"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${loadingStickers ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStickerOpen(false)}
+                      aria-label="スタンプ一覧を閉じる"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Optional Add Package ID / Store URL Input */}
+                  {showAddStickerPkg && (
+                    <form
+                      onSubmit={handleAddStickerPackage}
+                      className="flex items-center gap-1.5 border-b border-[#F3F4F6] bg-[#F9FAFB] px-2.5 py-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={addStickerPkgInput}
+                        onChange={(e) => setAddStickerPkgInput(e.target.value)}
+                        placeholder="LINEストアURL または パックID（数字）"
+                        className="h-8 flex-1 rounded-md border border-[#D1D5DB] bg-white px-2.5 text-xs text-[#111827] placeholder-[#9CA3AF] outline-none focus:border-[#06C755]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={addingStickerPkg || !addStickerPkgInput.trim()}
+                        className="inline-flex h-8 items-center justify-center rounded-md bg-[#06C755] px-3 text-xs font-bold text-white hover:bg-[#05B34C] disabled:opacity-50 cursor-pointer"
+                      >
+                        {addingStickerPkg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '追加'}
+                      </button>
+                    </form>
+                  )}
+
+                  {/* Source info line */}
+                  <div className="flex items-center justify-between px-3 py-1 text-[10.5px] text-[#6B7280]">
+                    <span className="truncate font-medium">
+                      {activeStickerPackage?.title || 'スタンプ'}
+                    </span>
+                    <span className="shrink-0">
+                      {stickerSource === 'owned'
+                        ? '保有スタンプ'
+                        : stickerSource === 'mixed'
+                          ? '送信履歴 + 標準パック'
+                          : '標準パック（+ で追加可）'}
+                    </span>
+                  </div>
+
+                  {stickerError && (
+                    <div className="mx-3 mb-1 rounded-md bg-[#FEF2F2] px-2.5 py-1 text-[11px] text-[#DC2626]">
+                      {stickerError}
+                    </div>
+                  )}
+
+                  {/* Stickers Grid */}
+                  <div className="min-h-[150px] flex-1 overflow-y-auto px-2 pb-2">
+                    {loadingStickers && stickerPackages.length === 0 ? (
+                      <div className="flex h-[150px] items-center justify-center">
+                        <Loader2 className="h-5 w-5 animate-spin text-[#06C755]" />
+                      </div>
+                    ) : !activeStickerPackage ? (
+                      <div className="flex h-[150px] items-center justify-center text-xs text-[#9CA3AF]">
+                        スタンプが見つかりませんでした
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-4 gap-1 sm:grid-cols-6">
+                        {activeStickerPackage.stickers.map((item) => (
+                          <StickerTile
+                            key={item.id}
+                            item={item}
+                            sending={sendingStickerId === item.id}
+                            disabled={Boolean(sendingStickerId)}
+                            onPick={() => void handleSendSticker(activeStickerPackage, item)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Message Composer with Sticker, Image & File Upload */}
               <form
                 onSubmit={handleSendMessage}
                 className="flex shrink-0 items-end gap-1.5 border-t border-[#E5E7EB] bg-white px-2.5 py-2.5"
@@ -1787,6 +2873,19 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   className="hidden"
                   onChange={(e) => handleSelectFile(e, 'file')}
                 />
+                <button
+                  type="button"
+                  onClick={() => setStickerOpen((v) => !v)}
+                  title="スタンプを送信"
+                  aria-label="スタンプを送信"
+                  className={`flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    stickerOpen
+                      ? 'bg-[#ECFDF3] text-[#06C755]'
+                      : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]'
+                  }`}
+                >
+                  <Smile className="h-5 w-5" />
+                </button>
                 <button
                   type="button"
                   disabled={uploading}
@@ -1808,6 +2907,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   <Paperclip className="h-5 w-5" />
                 </button>
                 <textarea
+                  ref={composerInputRef}
                   rows={1}
                   value={composerText}
                   onChange={(e) => setComposerText(e.target.value)}
@@ -1817,7 +2917,13 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                       void handleSendMessage();
                     }
                   }}
-                  placeholder={pendingAttachment ? '送信ボタンで添付を送信...' : 'メッセージを入力'}
+                  placeholder={
+                    replyingTo
+                      ? 'リプライを入力'
+                      : pendingAttachment
+                        ? '送信ボタンで添付を送信...'
+                        : 'メッセージを入力'
+                  }
                   className="max-h-28 min-h-[38px] flex-1 resize-none rounded-2xl bg-[#F3F4F6] px-4 py-2 text-[14px] text-[#111827] placeholder-[#9CA3AF] outline-none focus:ring-2 focus:ring-[#06C755]/25"
                 />
                 <button
@@ -1936,16 +3042,306 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   ダウンロード
                 </a>
               )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxMedia(null)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                  閉じる
+                </button>
+              </div>
+            </div>
+          </div>
+      )}
+
+      {/* Message Long-Press / Context Action Menu (LINE official style) */}
+      {actionMenuMsg && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          onClick={() => setActionMenuMsg(null)}
+        >
+          <div
+            className="flex w-full max-w-[340px] flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Preview pill of selected message */}
+            <div className="mx-auto max-w-full truncate rounded-2xl bg-white px-4 py-2 text-[13px] font-medium text-[#111827] shadow-lg">
+              {actionMenuMsg.text || `[${actionMenuMsg.kind}]`}
+            </div>
+
+            {/* 4-column Dark Action Grid */}
+            <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#222224]/95 text-white shadow-2xl">
+              <div className="grid grid-cols-4 divide-x divide-y divide-white/10">
+                <button
+                  type="button"
+                  onClick={() => void handleReportMessage(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Flag className="h-5 w-5" />
+                  <span>通報</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyMessageText(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Copy className="h-5 w-5" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartialCopyText(actionMenuMsg.text || '');
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <TextSelect className="h-5 w-5" />
+                  <span>部分コピー</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleKeepMemo(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Bookmark className="h-5 w-5" />
+                  <span>Keepメモ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleUnsendOrDelete(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] text-rose-300 hover:bg-white/10 cursor-pointer"
+                >
+                  <Trash2 className="h-5 w-5" />
+                  <span>{actionMenuMsg.isMyMessage ? '送信取消' : '削除'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartReply(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Reply className="h-5 w-5" />
+                  <span>リプライ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartReply(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <MessagesSquare className="h-5 w-5" />
+                  <span>スレッド</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForwardMsg(actionMenuMsg);
+                    setForwardQuery('');
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Forward className="h-5 w-5" />
+                  <span>転送</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveAsNote(actionMenuMsg)}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <FileText className="h-5 w-5" />
+                  <span>ノート</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScreenshotMsg(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
+                >
+                  <Scan className="h-5 w-5" />
+                  <span>スクショ</span>
+                </button>
+                <div className="bg-transparent" />
+                <div className="bg-transparent" />
+              </div>
+            </div>
+
+            {/* Bottom 6-Emoji Reaction Bar */}
+            <div className="flex items-center justify-between rounded-full bg-white/95 px-2.5 py-2 shadow-2xl">
+              {REACTION_LIST.map((r) => {
+                const selected = actionMenuMsg.myReaction === r.key;
+                return (
+                  <button
+                    key={r.key}
+                    type="button"
+                    title={r.label}
+                    aria-label={r.label}
+                    onClick={() => void handleReactMessage(actionMenuMsg, r.key)}
+                    className={`rounded-full p-1 transition-transform hover:scale-125 cursor-pointer ${
+                      selected ? 'ring-2 ring-[#06C755] bg-[#ECFDF3]' : ''
+                    }`}
+                  >
+                    <LineReactionFace type={r.key} size={36} />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Partial Copy Modal */}
+      {partialCopyText !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setPartialCopyText(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#111827]">部分コピー</h3>
               <button
                 type="button"
-                onClick={() => setLightboxMedia(null)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+                onClick={() => setPartialCopyText(null)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
               >
                 <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-2 text-[11px] text-[#6B7280]">必要な部分を選択してコピーしてください</p>
+            <textarea
+              readOnly
+              rows={5}
+              value={partialCopyText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] p-2.5 text-[13.5px] leading-relaxed text-[#111827] select-text outline-none focus:border-[#06C755]"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(partialCopyText);
+                    showToast('全文をコピーしました');
+                    setPartialCopyText(null);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="rounded-lg bg-[#06C755] px-4 py-2 text-xs font-bold text-white hover:bg-[#05B34C] cursor-pointer"
+              >
+                全文コピー
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Forward Message Picker Modal */}
+      {forwardMsg && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setForwardMsg(null)}
+        >
+          <div
+            className="flex max-h-[80vh] w-full max-w-sm flex-col rounded-2xl bg-white p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#111827]">転送先を選択</h3>
+              <button
+                type="button"
+                onClick={() => setForwardMsg(null)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={forwardQuery}
+              onChange={(e) => setForwardQuery(e.target.value)}
+              placeholder="トーク・友だちを検索"
+              className="mb-2 h-9 w-full rounded-lg bg-[#F3F4F6] px-3 text-xs text-[#111827] placeholder-[#9CA3AF] outline-none"
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
+              {chats
+                .filter((c) => c.name.toLowerCase().includes(forwardQuery.trim().toLowerCase()))
+                .map((c) => (
+                  <button
+                    key={c.mid}
+                    type="button"
+                    disabled={Boolean(forwardingTo)}
+                    onClick={() => void handleForwardSend(c.mid, c.name)}
+                    className="flex w-full items-center gap-2.5 px-1 py-2 text-left hover:bg-[#F5F6F8] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Avatar src={c.pictureUrl} name={c.name} size={34} isGroup={c.type !== 'direct'} />
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[#111827]">
+                      {c.name}
+                    </span>
+                    {forwardingTo === c.mid && (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#06C755]" />
+                    )}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Screenshot / Quote Card Modal */}
+      {screenshotMsg && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setScreenshotMsg(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#8FAAC7] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <Avatar
+                src={screenshotMsg.senderPictureUrl}
+                name={screenshotMsg.senderName || activeChat?.name || 'LINE'}
+                size={36}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="mb-1 text-xs font-bold text-[#111827]">
+                  {screenshotMsg.isMyMessage
+                    ? profile.displayName
+                    : screenshotMsg.senderName || activeChat?.name || 'メンバー'}
+                </div>
+                <div className="whitespace-pre-wrap break-words rounded-2xl bg-white px-3.5 py-2.5 text-[14px] leading-snug text-[#111827] shadow-sm">
+                  {screenshotMsg.text}
+                </div>
+                <div className="mt-1 text-right text-[10px] text-[#1F2937]/80">
+                  {formatMessageTime(screenshotMsg.createdTime)}
+                </div>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setScreenshotMsg(null)}
+                className="rounded-lg bg-white/90 px-4 py-1.5 text-xs font-bold text-[#111827] hover:bg-white cursor-pointer"
+              >
                 閉じる
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Toast Feedback */}
+      {toastText && (
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[#111827]/90 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+          {toastText}
         </div>
       )}
     </div>
