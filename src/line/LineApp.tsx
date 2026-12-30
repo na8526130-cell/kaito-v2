@@ -3,10 +3,16 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
+  FileText,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   MessageCircle,
+  Paperclip,
+  Phone,
   RefreshCw,
   Search,
   Send,
@@ -14,6 +20,7 @@ import {
   ShieldAlert,
   User as UserIcon,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import type { ActiveService } from '../App';
@@ -57,10 +64,47 @@ interface LineChat {
 interface LineMessage {
   id: string;
   from: string;
+  senderName?: string;
+  senderPictureUrl?: string;
   text: string;
   contentType: string;
+  kind?: 'text' | 'image' | 'video' | 'audio' | 'file' | 'sticker' | 'location' | 'call' | 'system' | 'encrypted';
   createdTime: number;
   isMyMessage: boolean;
+  stickerUrl?: string;
+  mediaUrl?: string;
+  downloadUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+}
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isSafeMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('/api/line/media?')) return true;
+  if (url.startsWith('https://stickershop.line-scdn.net/')) return true;
+  return false;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('ファイルの読み込みに失敗しました。'));
+    reader.readAsDataURL(file);
+  });
 }
 
 const SESSION_KEY = 'kaito_line_session_v1';
@@ -202,6 +246,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const [copiedQrLink, setCopiedQrLink] = useState<boolean>(false);
   const [qrStatus, setQrStatus] = useState<'idle' | 'loading' | 'ready' | 'pincode' | 'error'>('idle');
   const [qrStatusText, setQrStatusText] = useState<string>('スマホのLINEアプリでQRコードを読み取ってください');
+  const [qrErrorCode, setQrErrorCode] = useState<string>('');
   const [qrPin, setQrPin] = useState<string>('');
   const [qrLoginId, setQrLoginId] = useState<string>('');
 
@@ -217,6 +262,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   // Main client state
   const [mainTab, setMainTab] = useState<MainTab>('chats');
+  const [chatFilter, setChatFilter] = useState<'all' | 'direct' | 'group'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [friends, setFriends] = useState<LineFriend[]>([]);
   const [chats, setChats] = useState<LineChat[]>([]);
@@ -232,6 +278,13 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const [loadingMessages, setLoadingMessages] = useState<boolean>(false);
   const [composerText, setComposerText] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
+  const [uploading, setUploading] = useState<boolean>(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    file: File;
+    kind: 'image' | 'video' | 'file';
+    previewUrl?: string;
+  } | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<{ url: string; downloadUrl?: string; name: string } | null>(null);
   const [chatError, setChatError] = useState<string>('');
 
   // Session export modal
@@ -244,6 +297,8 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const msgEndRef = useRef<HTMLDivElement | null>(null);
   const qrPollRef = useRef<number | null>(null);
   const pwPollRef = useRef<number | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const saveSession = useCallback((sid: string, nextProfile: LineProfile) => {
     setSessionId(sid);
@@ -321,7 +376,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     };
   }, [clearSession, isGas, profile, sessionId]);
 
-  const startQrLogin = useCallback(async () => {
+  const startQrLogin = useCallback(async (force = false) => {
     if (isGas) return;
     stopPolling();
     setQrUrl('');
@@ -330,13 +385,14 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     setQrRemainingSec(0);
     setCopiedQrLink(false);
     setQrPin('');
+    setQrErrorCode('');
     setQrStatus('loading');
     setQrStatusText('QRコードを発行しています...');
     try {
       const res = await fetch('/api/line/login/qr/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device }),
+        body: JSON.stringify({ device, force }),
       });
       const data = (await res.json()) as { loginId?: string; expiresAt?: number; error?: string };
       if (!res.ok || !data.loginId) {
@@ -358,6 +414,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
             sessionId?: string;
             profile?: LineProfile;
             error?: string;
+            errorCode?: string;
           };
           if (!stRes.ok) {
             stopPolling();
@@ -383,6 +440,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
             stopPolling();
             setQrStatus('error');
             setQrExpiresAt(0);
+            setQrErrorCode(st.errorCode || '');
             setQrStatusText(st.error || 'QRログインに失敗しました。');
           }
         } catch {
@@ -582,8 +640,97 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activeChat?.mid]);
 
+  const clearPendingAttachment = useCallback(() => {
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    if (imageInputRef.current) imageInputRef.current.value = '';
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, []);
+
+  useEffect(() => {
+    clearPendingAttachment();
+  }, [activeChat?.mid, clearPendingAttachment]);
+
+  const handleSelectFile = (e: React.ChangeEvent<HTMLInputElement>, forceMode: 'media' | 'file') => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setChatError('');
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setChatError('ファイルサイズは15MB以下にしてください。');
+      e.target.value = '';
+      return;
+    }
+    let kind: 'image' | 'video' | 'file' = 'file';
+    if (forceMode === 'media') {
+      if (file.type.startsWith('image/')) kind = 'image';
+      else if (file.type.startsWith('video/')) kind = 'video';
+    } else if (file.type.startsWith('image/')) {
+      kind = 'image';
+    }
+    const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return { file, kind, previewUrl };
+    });
+  };
+
+  const handleSendAttachment = useCallback(async () => {
+    if (!pendingAttachment || !activeChat || !sessionId || uploading) return;
+    setUploading(true);
+    setChatError('');
+    try {
+      const dataBase64 = await fileToBase64(pendingAttachment.file);
+      const res = await fetch('/api/line/messages/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-line-session': sessionId,
+        },
+        body: JSON.stringify({
+          to: activeChat.mid,
+          kind: pendingAttachment.kind,
+          fileName: pendingAttachment.file.name,
+          mimeType: pendingAttachment.file.type || 'application/octet-stream',
+          dataBase64,
+        }),
+      });
+      const data = (await res.json()) as { message?: LineMessage; error?: string };
+      if (!res.ok || !data.message) {
+        throw new Error(data.error || 'ファイルの送信に失敗しました。');
+      }
+      setMessages((prev) => [...prev, data.message!]);
+      const previewLabel =
+        pendingAttachment.kind === 'image'
+          ? '[画像]'
+          : pendingAttachment.kind === 'video'
+            ? '[動画]'
+            : `[ファイル] ${pendingAttachment.file.name}`;
+      setChats((prev) => {
+        const idx = prev.findIndex((c) => c.mid === activeChat.mid);
+        if (idx === -1) return prev;
+        const updated = {
+          ...prev[idx],
+          lastMessage: previewLabel,
+          lastTime: data.message!.createdTime,
+        };
+        return [updated, ...prev.filter((_, i) => i !== idx)];
+      });
+      clearPendingAttachment();
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'ファイルの送信に失敗しました。');
+    } finally {
+      setUploading(false);
+    }
+  }, [activeChat, clearPendingAttachment, pendingAttachment, sessionId, uploading]);
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (pendingAttachment && !uploading) {
+      await handleSendAttachment();
+      if (!composerText.trim()) return;
+    }
     const text = composerText.trim();
     if (!text || !activeChat || !sessionId || sending) return;
     setSending(true);
@@ -707,11 +854,25 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return chats;
-    return chats.filter(
+    const byType =
+      chatFilter === 'all' ? chats : chats.filter((c) => c.type === chatFilter);
+    if (!q) return byType;
+    return byType.filter(
       (c) => c.name.toLowerCase().includes(q) || c.lastMessage.toLowerCase().includes(q),
     );
-  }, [chats, searchQuery]);
+  }, [chatFilter, chats, searchQuery]);
+
+  // Also surface friends not yet present in the talk list when searching or browsing chats
+  const missingFriendsForTalkTab = useMemo(() => {
+    const chatMids = new Set(chats.map((c) => c.mid));
+    const q = searchQuery.trim().toLowerCase();
+    if (!q && chatFilter !== 'direct') return [];
+    return friends.filter((f) => {
+      if (chatMids.has(f.mid)) return false;
+      if (!q) return true;
+      return f.displayName.toLowerCase().includes(q) || f.statusMessage.toLowerCase().includes(q);
+    });
+  }, [chatFilter, chats, friends, searchQuery]);
 
   // GAS fallback view
   if (isGas) {
@@ -879,7 +1040,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void startQrLogin()}
+                    onClick={() => void startQrLogin(true)}
                     className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#06C755] px-4 text-sm font-bold text-white transition-colors hover:bg-[#05B34C] cursor-pointer"
                   >
                     <RefreshCw className="h-4 w-4" />
@@ -900,6 +1061,30 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                     </button>
                   )}
                 </div>
+
+                {qrStatus === 'error' && qrErrorCode === 'EXCESSIVE_ACCESS' && (
+                  <div className="mt-3 flex w-full flex-col gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3 text-center">
+                    <p className="text-[11px] leading-relaxed text-[#92400E]">
+                      QRコード発行の回数制限にかかりました。別の方法でログインするか、1〜2分待ってからお試しください。
+                    </p>
+                    <div className="flex justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLoginTab('password')}
+                        className="rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-[#374151] shadow-xs ring-1 ring-[#D1D5DB] hover:bg-[#F9FAFB] cursor-pointer"
+                      >
+                        メールでログイン
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLoginTab('token')}
+                        className="rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-[#374151] shadow-xs ring-1 ring-[#D1D5DB] hover:bg-[#F9FAFB] cursor-pointer"
+                      >
+                        セッション復元
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1084,26 +1269,52 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
           }`}
         >
           {/* Search input */}
-          <div className="flex items-center gap-2 border-b border-[#F3F4F6] px-3 py-2.5">
-            <div className="flex flex-1 items-center gap-2 rounded-lg bg-[#F3F4F6] px-2.5 py-1.5">
-              <Search className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={mainTab === 'friends' ? '友だちを検索' : 'トークを検索'}
-                className="w-full bg-transparent text-[13px] text-[#111827] placeholder-[#9CA3AF] outline-none"
-              />
+          <div className="flex flex-col gap-2 border-b border-[#F3F4F6] px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <div className="flex flex-1 items-center gap-2 rounded-lg bg-[#F3F4F6] px-2.5 py-1.5">
+                <Search className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={mainTab === 'friends' ? '友だちを検索' : 'トーク・友だちを検索'}
+                  className="w-full bg-transparent text-[13px] text-[#111827] placeholder-[#9CA3AF] outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDirectory()}
+                title="更新"
+                aria-label="更新"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+              >
+                <RefreshCw className={`h-4 w-4 ${loadingList ? 'animate-spin' : ''}`} />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadDirectory()}
-              title="更新"
-              aria-label="更新"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
-            >
-              <RefreshCw className={`h-4 w-4 ${loadingList ? 'animate-spin' : ''}`} />
-            </button>
+            {mainTab === 'chats' && (
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#F3F4F6] p-0.5 text-[11px] font-semibold">
+                {(
+                  [
+                    { id: 'all', label: 'すべて' },
+                    { id: 'direct', label: '友だち' },
+                    { id: 'group', label: 'グループ' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setChatFilter(f.id)}
+                    className={`rounded-md py-1 transition-colors cursor-pointer ${
+                      chatFilter === f.id
+                        ? 'bg-white text-[#111827] shadow-xs'
+                        : 'text-[#6B7280] hover:text-[#111827]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1158,61 +1369,97 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   ))
                 )}
               </div>
-            ) : filteredChats.length === 0 ? (
+            ) : filteredChats.length === 0 && missingFriendsForTalkTab.length === 0 ? (
               <p className="px-4 py-10 text-center text-xs text-[#9CA3AF]">
                 {loadingList ? '読み込み中...' : 'トーク履歴がありません'}
               </p>
             ) : (
-              filteredChats.map((c) => (
-                <button
-                  key={c.mid}
-                  type="button"
-                  onClick={() =>
-                    setActiveChat({
-                      mid: c.mid,
-                      name: c.name,
-                      type: c.type,
-                      memberCount: c.memberCount,
-                      pictureUrl: c.pictureUrl,
-                    })
-                  }
-                  className={`flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer ${
-                    activeChat?.mid === c.mid ? 'bg-[#ECFDF3]' : ''
-                  }`}
-                >
-                  <Avatar
-                    src={c.pictureUrl}
-                    name={c.name}
-                    size={44}
-                    isGroup={c.type === 'group'}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-[13.5px] font-semibold text-[#111827]">
-                        {c.name}
-                        {c.memberCount && c.memberCount > 0 && (
-                          <span className="ml-1 text-xs font-normal text-[#6B7280]">
-                            ({c.memberCount})
+              <div>
+                {filteredChats.map((c) => (
+                  <button
+                    key={c.mid}
+                    type="button"
+                    onClick={() =>
+                      setActiveChat({
+                        mid: c.mid,
+                        name: c.name,
+                        type: c.type,
+                        memberCount: c.memberCount,
+                        pictureUrl: c.pictureUrl,
+                      })
+                    }
+                    className={`flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer ${
+                      activeChat?.mid === c.mid ? 'bg-[#ECFDF3]' : ''
+                    }`}
+                  >
+                    <Avatar
+                      src={c.pictureUrl}
+                      name={c.name}
+                      size={44}
+                      isGroup={c.type === 'group'}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="truncate text-[13.5px] font-semibold text-[#111827]">
+                          {c.name}
+                          {c.memberCount && c.memberCount > 0 && (
+                            <span className="ml-1 text-xs font-normal text-[#6B7280]">
+                              ({c.memberCount})
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-[#9CA3AF] tabular-nums">
+                          {formatChatListTime(c.lastTime)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className="truncate text-xs text-[#6B7280]">
+                          {c.lastMessage || 'メッセージはありません'}
+                        </span>
+                        {c.unreadCount > 0 && (
+                          <span className="shrink-0 rounded-full bg-[#06C755] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                            {c.unreadCount > 99 ? '99+' : c.unreadCount}
                           </span>
                         )}
-                      </span>
-                      <span className="shrink-0 text-[10px] text-[#9CA3AF] tabular-nums">
-                        {formatChatListTime(c.lastTime)}
-                      </span>
+                      </div>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2">
-                      <span className="truncate text-xs text-[#6B7280]">
-                        {c.lastMessage || 'メッセージはありません'}
-                      </span>
-                      {c.unreadCount > 0 && (
-                        <span className="shrink-0 rounded-full bg-[#06C755] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
-                          {c.unreadCount > 99 ? '99+' : c.unreadCount}
-                        </span>
-                      )}
+                  </button>
+                ))}
+                {missingFriendsForTalkTab.length > 0 && (
+                  <>
+                    <div className="border-t border-[#F3F4F6] px-3.5 pt-2.5 pb-1 text-[11px] font-semibold text-[#6B7280]">
+                      トークを開始できる友だち ({missingFriendsForTalkTab.length})
                     </div>
-                  </div>
-                </button>
-              ))
+                    {missingFriendsForTalkTab.map((f) => (
+                      <button
+                        key={f.mid}
+                        type="button"
+                        onClick={() =>
+                          setActiveChat({
+                            mid: f.mid,
+                            name: f.displayName,
+                            type: 'direct',
+                            pictureUrl: f.pictureUrl,
+                          })
+                        }
+                        className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer ${
+                          activeChat?.mid === f.mid ? 'bg-[#ECFDF3]' : ''
+                        }`}
+                      >
+                        <Avatar src={f.pictureUrl} name={f.displayName} size={40} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-semibold text-[#111827]">
+                            {f.displayName}
+                          </div>
+                          {f.statusMessage && (
+                            <div className="truncate text-[11px] text-[#6B7280]">{f.statusMessage}</div>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
             )}
           </div>
 
@@ -1324,50 +1571,242 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                     まだメッセージはありません
                   </div>
                 ) : (
-                  messages.map((m) => (
-                    <div
-                      key={m.id || `${m.createdTime}-${m.text}`}
-                      className={`flex items-end gap-1.5 ${
-                        m.isMyMessage ? 'justify-end' : 'justify-start'
-                      }`}
-                    >
-                      {!m.isMyMessage && (
-                        <Avatar
-                          src={activeChat.type === 'direct' ? activeChat.pictureUrl : ''}
-                          name={activeChat.name}
-                          size={32}
-                        />
-                      )}
-                      {m.isMyMessage && (
-                        <div className="flex shrink-0 flex-col items-end text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
-                          <span>{formatMessageTime(m.createdTime)}</span>
+                  messages.map((m) => {
+                    if (m.kind === 'system') {
+                      return (
+                        <div key={m.id || `${m.createdTime}-${m.text}`} className="flex justify-center py-1">
+                          <span className="rounded-full bg-black/20 px-3 py-1 text-[11px] font-medium text-white">
+                            {m.text}
+                          </span>
                         </div>
-                      )}
+                      );
+                    }
+
+                    const senderDisplayName =
+                      m.senderName || (activeChat.type === 'direct' ? activeChat.name : 'メンバー');
+                    const senderPic =
+                      m.senderPictureUrl || (activeChat.type === 'direct' ? activeChat.pictureUrl : '');
+
+                    return (
                       <div
-                        className={`max-w-[74%] whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 text-[14px] leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
-                          m.isMyMessage
-                            ? 'rounded-tr-[4px] bg-[#8DE055]'
-                            : 'rounded-tl-[4px] bg-white'
+                        key={m.id || `${m.createdTime}-${m.text}`}
+                        className={`flex items-end gap-1.5 ${
+                          m.isMyMessage ? 'justify-end' : 'justify-start'
                         }`}
                       >
-                        {m.text}
-                      </div>
-                      {!m.isMyMessage && (
-                        <div className="shrink-0 text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
-                          {formatMessageTime(m.createdTime)}
+                        {!m.isMyMessage && (
+                          <Avatar src={senderPic} name={senderDisplayName} size={32} />
+                        )}
+                        {m.isMyMessage && (
+                          <div className="flex shrink-0 flex-col items-end text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
+                            <span>{formatMessageTime(m.createdTime)}</span>
+                          </div>
+                        )}
+                        <div className={`flex max-w-[74%] flex-col ${m.isMyMessage ? 'items-end' : 'items-start'}`}>
+                          {!m.isMyMessage && activeChat.type === 'group' && (
+                            <span className="mb-0.5 px-1 text-[11px] font-semibold text-[#1F2937]/85">
+                              {senderDisplayName}
+                            </span>
+                          )}
+
+                          {m.kind === 'sticker' && isSafeMediaUrl(m.stickerUrl) ? (
+                            <img
+                              src={m.stickerUrl}
+                              alt="スタンプ"
+                              className="h-28 w-28 object-contain drop-shadow-sm"
+                              loading="lazy"
+                            />
+                          ) : m.kind === 'image' && isSafeMediaUrl(m.mediaUrl) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxMedia({
+                                  url: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl! : m.mediaUrl!,
+                                  downloadUrl: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl : undefined,
+                                  name: m.fileName || '画像',
+                                })
+                              }
+                              className="overflow-hidden rounded-2xl bg-white/80 shadow-sm cursor-pointer"
+                            >
+                              <img
+                                src={m.mediaUrl}
+                                alt="送信画像"
+                                className="max-h-64 max-w-[240px] object-cover"
+                                loading="lazy"
+                              />
+                            </button>
+                          ) : m.kind === 'video' && isSafeMediaUrl(m.downloadUrl) ? (
+                            <div
+                              className={`overflow-hidden rounded-2xl shadow-sm ${
+                                m.isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+                              }`}
+                            >
+                              <video
+                                src={m.downloadUrl}
+                                poster={isSafeMediaUrl(m.mediaUrl) ? m.mediaUrl : undefined}
+                                controls
+                                className="max-h-64 max-w-[260px]"
+                              />
+                            </div>
+                          ) : m.kind === 'audio' && isSafeMediaUrl(m.downloadUrl) ? (
+                            <div
+                              className={`rounded-2xl px-3 py-2 shadow-sm ${
+                                m.isMyMessage ? 'bg-[#8DE055]' : 'bg-white'
+                              }`}
+                            >
+                              <audio src={m.downloadUrl} controls className="h-8 max-w-[220px]" />
+                            </div>
+                          ) : m.kind === 'file' ? (
+                            <div
+                              className={`flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                m.isMyMessage
+                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                  : 'rounded-tl-[4px] bg-white'
+                              }`}
+                            >
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-black/10">
+                                <FileText className="h-5 w-5" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[13px] font-semibold">
+                                  {m.fileName || m.text}
+                                </div>
+                                {m.fileSize ? (
+                                  <div className="text-[11px] opacity-75">{formatFileSize(m.fileSize)}</div>
+                                ) : null}
+                              </div>
+                              {isSafeMediaUrl(m.downloadUrl) && (
+                                <a
+                                  href={m.downloadUrl}
+                                  download={m.fileName || 'file'}
+                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/10 hover:bg-black/20"
+                                  aria-label="ダウンロード"
+                                >
+                                  <Download className="h-4 w-4" />
+                                </a>
+                              )}
+                            </div>
+                          ) : m.kind === 'call' ? (
+                            <div
+                              className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[13px] font-medium text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                m.isMyMessage
+                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                  : 'rounded-tl-[4px] bg-white'
+                              }`}
+                            >
+                              <Phone className="h-4 w-4" />
+                              <span>{m.text}</span>
+                            </div>
+                          ) : m.kind === 'encrypted' ? (
+                            <div
+                              className={`inline-flex items-center gap-1.5 rounded-[18px] px-3.5 py-2 text-[12.5px] text-[#4B5563] italic shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                m.isMyMessage
+                                  ? 'rounded-tr-[4px] bg-[#8DE055]/85'
+                                  : 'rounded-tl-[4px] bg-white/90'
+                              }`}
+                            >
+                              <Lock className="h-3.5 w-3.5 shrink-0" />
+                              <span>{m.text}</span>
+                            </div>
+                          ) : (
+                            <div
+                              className={`whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 text-[14px] leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                m.isMyMessage
+                                  ? 'rounded-tr-[4px] bg-[#8DE055]'
+                                  : 'rounded-tl-[4px] bg-white'
+                              }`}
+                            >
+                              {m.text}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  ))
+                        {!m.isMyMessage && (
+                          <div className="shrink-0 text-[10px] leading-tight text-[#1F2937]/80 tabular-nums">
+                            {formatMessageTime(m.createdTime)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
                 <div ref={msgEndRef} />
               </div>
 
-              {/* Message Composer */}
+              {/* Pending Attachment Preview Bar */}
+              {pendingAttachment && (
+                <div className="flex shrink-0 items-center gap-2.5 border-t border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2">
+                  {pendingAttachment.previewUrl ? (
+                    <img
+                      src={pendingAttachment.previewUrl}
+                      alt={pendingAttachment.file.name}
+                      className="h-11 w-11 rounded-lg object-cover border border-[#E5E7EB]"
+                    />
+                  ) : (
+                    <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#E5E7EB] text-[#374151]">
+                      {pendingAttachment.kind === 'video' ? (
+                        <Video className="h-5 w-5" />
+                      ) : (
+                        <FileText className="h-5 w-5" />
+                      )}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-[#111827]">
+                      {pendingAttachment.file.name}
+                    </div>
+                    <div className="text-[11px] text-[#6B7280]">
+                      {formatFileSize(pendingAttachment.file.size)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearPendingAttachment}
+                    aria-label="添付をキャンセル"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#E5E7EB] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Message Composer with Image & File Upload */}
               <form
                 onSubmit={handleSendMessage}
-                className="flex shrink-0 items-end gap-2 border-t border-[#E5E7EB] bg-white px-3 py-2.5"
+                className="flex shrink-0 items-end gap-1.5 border-t border-[#E5E7EB] bg-white px-2.5 py-2.5"
               >
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => handleSelectFile(e, 'media')}
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => handleSelectFile(e, 'file')}
+                />
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => imageInputRef.current?.click()}
+                  title="画像・動画を送信"
+                  aria-label="画像・動画を送信"
+                  className="flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
+                >
+                  <ImageIcon className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="ファイルを送信"
+                  aria-label="ファイルを送信"
+                  className="flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
+                >
+                  <Paperclip className="h-5 w-5" />
+                </button>
                 <textarea
                   rows={1}
                   value={composerText}
@@ -1378,16 +1817,16 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                       void handleSendMessage();
                     }
                   }}
-                  placeholder="メッセージを入力"
+                  placeholder={pendingAttachment ? '送信ボタンで添付を送信...' : 'メッセージを入力'}
                   className="max-h-28 min-h-[38px] flex-1 resize-none rounded-2xl bg-[#F3F4F6] px-4 py-2 text-[14px] text-[#111827] placeholder-[#9CA3AF] outline-none focus:ring-2 focus:ring-[#06C755]/25"
                 />
                 <button
                   type="submit"
-                  disabled={sending || !composerText.trim()}
+                  disabled={sending || uploading || (!composerText.trim() && !pendingAttachment)}
                   aria-label="送信"
                   className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full bg-[#06C755] text-white transition-colors hover:bg-[#05B34C] disabled:bg-[#D1D5DB] cursor-pointer"
                 >
-                  {sending ? (
+                  {sending || uploading ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <Send className="h-4 w-4" />
@@ -1469,6 +1908,41 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
               >
                 {copiedExport ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 {copiedExport ? 'コピーしました' : 'セッションJSONをコピー'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Image Lightbox Modal */}
+      {lightboxMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div className="relative flex max-h-[90vh] max-w-[90vw] flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={lightboxMedia.url}
+              alt={lightboxMedia.name}
+              className="max-h-[80vh] max-w-full rounded-xl object-contain"
+            />
+            <div className="flex items-center gap-2">
+              {lightboxMedia.downloadUrl && (
+                <a
+                  href={lightboxMedia.downloadUrl}
+                  download={lightboxMedia.name}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#06C755] px-4 text-xs font-bold text-white hover:bg-[#05B34C]"
+                >
+                  <Download className="h-4 w-4" />
+                  ダウンロード
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setLightboxMedia(null)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white/15 px-4 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+                閉じる
               </button>
             </div>
           </div>

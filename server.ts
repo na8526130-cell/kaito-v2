@@ -686,6 +686,7 @@ function buildExtractedStream(info: any, sourceUrl: string, fallbackPlatform: Pl
 
 const app = express();
 app.disable('x-powered-by');
+app.use('/api/line/messages/upload', express.json({ limit: '25mb' }));
 app.use('/api/os/drop', express.json({ limit: '8mb' }));
 app.use('/api/os/apps/publish', express.json({ limit: '512kb' }));
 app.use('/api/os/drafts', express.json({ limit: '512kb' }));
