@@ -2377,45 +2377,112 @@ function handleMusicBrowseEntity_(kind, entityId) {
   var id = String(entityId || '').trim();
   if (!id || id.length > 100) return jsonRes_(400, { error: 'Invalid ID' });
   var browseId = (kind === 'playlist' && id.indexOf('PL') === 0) ? ('VL' + id) : id;
-  var cacheKey = 'gm_br_' + kind + '_' + hashKey_(browseId);
+  var cacheKey = 'gm_br_v2_' + kind + '_' + hashKey_(browseId);
   var cached = cacheGetChunked_(cacheKey);
   if (cached) return jsonRes_(200, JSON.parse(cached));
 
   var data = musicYtPost_('browse', { browseId: browseId }, 'JP');
-  var hObj = (data && data.header && (data.header.musicImmersiveHeaderRenderer || data.header.musicDetailHeaderRenderer || data.header.musicResponsiveHeaderRenderer)) || {};
-  var title = gmusicText_(hObj.title) || id;
-  var subtitle = gmusicText_(hObj.subtitle || hObj.secondSubtitle);
-  var thumb = gmusicPickThumb_(hObj.thumbnail) || '';
-  var secs = (data && data.contents && data.contents.singleColumnBrowseResultsRenderer && data.contents.singleColumnBrowseResultsRenderer.tabs &&
-    data.contents.singleColumnBrowseResultsRenderer.tabs[0] && data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer &&
+  var twoCol = (data && data.contents && data.contents.twoColumnBrowseResultsRenderer) || null;
+  var twoColTabSecs = (twoCol && twoCol.tabs && twoCol.tabs[0] && twoCol.tabs[0].tabRenderer &&
+    twoCol.tabs[0].tabRenderer.content && twoCol.tabs[0].tabRenderer.content.sectionListRenderer &&
+    twoCol.tabs[0].tabRenderer.content.sectionListRenderer.contents) || [];
+  var twoColSec2 = (twoCol && twoCol.secondaryContents && twoCol.secondaryContents.sectionListRenderer &&
+    twoCol.secondaryContents.sectionListRenderer.contents) || [];
+  var singleColSecs = (data && data.contents && data.contents.singleColumnBrowseResultsRenderer &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0] &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer &&
     data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content &&
     data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer &&
-    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents) ||
-    (data && data.contents && data.contents.twoColumnBrowseResultsRenderer && data.contents.twoColumnBrowseResultsRenderer.secondaryContents &&
-      data.contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer &&
-      data.contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents) || [];
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents) || [];
 
+  var hObj = (data && data.header && (data.header.musicImmersiveHeaderRenderer || data.header.musicDetailHeaderRenderer || data.header.musicResponsiveHeaderRenderer)) || {};
+  if (!hObj.title) {
+    for (var hi = 0; hi < twoColTabSecs.length; hi++) {
+      var hs = twoColTabSecs[hi];
+      if (hs && hs.musicResponsiveHeaderRenderer) { hObj = hs.musicResponsiveHeaderRenderer; break; }
+      if (hs && hs.musicDetailHeaderRenderer) { hObj = hs.musicDetailHeaderRenderer; break; }
+      if (hs && hs.musicEditablePlaylistDetailHeaderRenderer && hs.musicEditablePlaylistDetailHeaderRenderer.header && hs.musicEditablePlaylistDetailHeaderRenderer.header.musicResponsiveHeaderRenderer) {
+        hObj = hs.musicEditablePlaylistDetailHeaderRenderer.header.musicResponsiveHeaderRenderer;
+        break;
+      }
+    }
+  }
+  if (!hObj.title) {
+    for (var si = 0; si < singleColSecs.length; si++) {
+      var shs = singleColSecs[si];
+      if (shs && shs.musicResponsiveHeaderRenderer) { hObj = shs.musicResponsiveHeaderRenderer; break; }
+      if (shs && shs.musicDetailHeaderRenderer) { hObj = shs.musicDetailHeaderRenderer; break; }
+    }
+  }
+
+  var title = gmusicText_(hObj.title) || id;
+  var straplineRuns = (hObj.straplineTextOne && hObj.straplineTextOne.runs) || [];
+  var straplineText = gmusicText_(hObj.straplineTextOne);
+  var straplineArtistId = musicExtractBrowseIdFromRuns_(straplineRuns);
+  var subtitle = gmusicText_(hObj.subtitle || hObj.secondSubtitle);
+  var subRuns = (hObj.subtitle && hObj.subtitle.runs) || [];
+  var subArtist = '';
+  var subArtistId = '';
+  var yearMatch = String(subtitle || '').match(/\b(19|20)\d{2}\b/);
+  var year = yearMatch ? yearMatch[0] : '';
+  for (var srIdx = 0; srIdx < subRuns.length; srIdx++) {
+    var sRun = subRuns[srIdx];
+    var sTxt = String((sRun && sRun.text) || '').trim();
+    if (!sTxt || sTxt === '•' || sTxt === '·') continue;
+    var sBid = (sRun && sRun.navigationEndpoint && sRun.navigationEndpoint.browseEndpoint && sRun.navigationEndpoint.browseEndpoint.browseId) || '';
+    if (sBid && sBid.indexOf('UC') === 0 && !subArtistId) { subArtistId = sBid; subArtist = sTxt; break; }
+    if (!subArtist && !/^(アルバム|album|シングル|single|ep|プレイリスト|playlist)$/i.test(sTxt) && !/^(19|20)\d{2}年?$/.test(sTxt)) {
+      subArtist = sTxt;
+    }
+  }
+  var resolvedArtist = straplineText || subArtist || (kind === 'album' ? 'Artist' : '');
+  var resolvedArtistId = straplineArtistId || subArtistId || '';
+  var thumb = gmusicPickThumb_(hObj.thumbnail) || '';
+
+  var secs = singleColSecs.length > 0 ? singleColSecs : twoColSec2.concat(twoColTabSecs);
   var tracks = [];
   var albums = [];
   var singles = [];
   for (var i = 0; i < secs.length; i++) {
     var sec = secs[i];
-    var list = (sec && sec.musicShelfRenderer && sec.musicShelfRenderer.contents) ||
-      (sec && sec.musicPlaylistShelfRenderer && sec.musicPlaylistShelfRenderer.contents) ||
-      (sec && sec.musicCarouselShelfRenderer && sec.musicCarouselShelfRenderer.contents) || [];
+    if (!sec) continue;
+    var shelfTitle = gmusicText_(
+      (sec.musicCarouselShelfRenderer && sec.musicCarouselShelfRenderer.header && sec.musicCarouselShelfRenderer.header.musicCarouselShelfBasicHeaderRenderer && sec.musicCarouselShelfRenderer.header.musicCarouselShelfBasicHeaderRenderer.title) ||
+      (sec.musicShelfRenderer && sec.musicShelfRenderer.title)
+    ).toLowerCase();
+    // Skip "Other versions" / "More from artist" carousels inside album pages when collecting album tracks
+    var isCarousel = Boolean(sec.musicCarouselShelfRenderer);
+    var list = (sec.musicShelfRenderer && sec.musicShelfRenderer.contents) ||
+      (sec.musicPlaylistShelfRenderer && sec.musicPlaylistShelfRenderer.contents) ||
+      (sec.musicCarouselShelfRenderer && sec.musicCarouselShelfRenderer.contents) || [];
     for (var j = 0; j < list.length; j++) {
       var item = list[j];
+      if (!item) continue;
       if (item.musicResponsiveListItemRenderer) {
-        var p = musicParseResponsiveItem_(item.musicResponsiveListItemRenderer);
-        if (p && p.kind === 'track') {
+        if (kind === 'album' && isCarousel) continue;
+        var p = musicParseResponsiveItem_(
+          item.musicResponsiveListItemRenderer,
+          kind === 'album' ? resolvedArtist : (kind === 'artist' ? title : ''),
+          kind === 'album' ? resolvedArtistId : (kind === 'artist' ? id : '')
+        );
+        if (p && (p.kind === 'track' || p.kind === 'video')) {
           p.item.index = tracks.length + 1;
-          if (!p.item.thumbnail && thumb) p.item.thumbnail = thumb;
+          if (kind === 'album') {
+            p.item.album = title;
+            p.item.albumId = id;
+            if (!p.item.thumbnail || p.item.thumbnail.indexOf('i.ytimg.com') >= 0) {
+              if (thumb) p.item.thumbnail = thumb;
+            }
+          } else if (!p.item.thumbnail && thumb) {
+            p.item.thumbnail = thumb;
+          }
           tracks.push(p.item);
         }
       } else if (item.musicTwoRowItemRenderer) {
         var p2 = musicParseTwoRowItem_(item.musicTwoRowItemRenderer);
         if (p2 && p2.kind === 'album') {
-          if (/シングル|single/i.test(String(p2.item.year || ''))) singles.push(p2.item);
+          if (/シングル|single/i.test(shelfTitle) || /シングル|single/i.test(String(p2.item.year || ''))) singles.push(p2.item);
           else albums.push(p2.item);
         }
       }
@@ -2432,16 +2499,18 @@ function handleMusicBrowseEntity_(kind, entityId) {
     };
   } else if (kind === 'album') {
     outObj = {
-      header: { id: id, title: title, artist: subtitle || 'Artist', thumbnail: thumb, trackCount: tracks.length },
+      header: { id: id, title: title, artist: resolvedArtist, artistId: resolvedArtistId || undefined, year: year, thumbnail: thumb, trackCount: tracks.length },
       tracks: tracks
     };
   } else {
     outObj = {
-      header: { id: id, title: title, author: subtitle || '', itemCount: String(tracks.length), thumbnail: thumb },
+      header: { id: id, title: title, author: resolvedArtist || subtitle || '', itemCount: String(tracks.length), thumbnail: thumb },
       tracks: tracks
     };
   }
-  cachePutChunked_(cacheKey, JSON.stringify(outObj), 3600);
+  if (tracks.length > 0 || albums.length > 0 || singles.length > 0) {
+    cachePutChunked_(cacheKey, JSON.stringify(outObj), 3600);
+  }
   return jsonRes_(200, outObj);
 }
 
