@@ -5,6 +5,7 @@
  * v3_guest 共有キャッシュ・失敗キャッシュ・ローカル署名エンドポイントを備えています。
  */
 
+var GAS_INDEX_HTML_URL = 'https://raw.githubusercontent.com/na8526130-cell/kaito-v2/refs/heads/main/gas/index.html';
 var IPTV_REPO_CONTENTS_URL = 'https://api.github.com/repos/na8526130-cell/IPTV/contents/playlists';
 var IPTV_RAW_BASE_URL = 'https://raw.githubusercontent.com/na8526130-cell/IPTV/master/playlists';
 var NICO_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -117,6 +118,35 @@ var IPTV_COUNTRY_META = {
   zz_vod_it: { label: 'VOD (イタリア語)', flag: '🇮🇹', group: 'その他・ジャンル' }
 };
 
+function fetchRemoteGasIndexHtml_() {
+  var resp = UrlFetchApp.fetch(GAS_INDEX_HTML_URL, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: {
+      'Cache-Control': 'no-cache'
+    }
+  });
+  var code = resp.getResponseCode();
+  if (code !== 200) {
+    throw new Error('HTTP ' + code);
+  }
+  var html = resp.getContentText('UTF-8');
+  if (!html || html.length < 100 || !/<!doctype|<html/i.test(html.slice(0, 512))) {
+    throw new Error('Invalid HTML response');
+  }
+  return html;
+}
+
+function escapeHtmlBasic_(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function doGet(e) {
   var params = (e && e.parameter) ? e.parameter : {};
   if (params.s) {
@@ -125,7 +155,29 @@ function doGet(e) {
   if (params.l) {
     return handleOsLinkPageHtml_(String(params.l));
   }
-  return HtmlService.createHtmlOutputFromFile('index')
+  var output;
+  var fetchError = null;
+  try {
+    var remoteHtml = fetchRemoteGasIndexHtml_();
+    output = HtmlService.createHtmlOutput(remoteHtml);
+  } catch (err) {
+    fetchError = err;
+    try {
+      output = HtmlService.createHtmlOutputFromFile('index');
+    } catch (localErr) {
+      var msg = escapeHtmlBasic_(fetchError && fetchError.message ? fetchError.message : String(fetchError || 'Unknown error'));
+      output = HtmlService.createHtmlOutput(
+        '<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><title>読み込みエラー</title></head>' +
+        '<body style="font-family:sans-serif;padding:24px;line-height:1.6;">' +
+        '<h1 style="font-size:18px;">index.html を取得できませんでした</h1>' +
+        '<p>取得元: ' + escapeHtmlBasic_(GAS_INDEX_HTML_URL) + '</p>' +
+        '<p>詳細: ' + msg + '</p>' +
+        '<p>GitHub に最新の gas/index.html が公開されているか確認してください。</p>' +
+        '</body></html>'
+      );
+    }
+  }
+  return output
     .setTitle('海斗tube')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, viewport-fit=cover')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
