@@ -1687,6 +1687,626 @@ function handleGmusicLyrics_(query) {
   return jsonRes_(200, outObj);
 }
 
+/* ---------- kaito-music (/api/music/*) Pure-HTTP GAS Handlers ---------- */
+
+function musicNormGl_(raw) {
+  var gl = String(raw || 'JP').toUpperCase();
+  if (gl === 'GLOBAL') return 'US';
+  if (gl === 'JP' || gl === 'US' || gl === 'KR' || gl === 'GB') return gl;
+  return 'JP';
+}
+
+function musicGlToHl_(gl) {
+  if (gl === 'JP') return 'ja';
+  if (gl === 'KR') return 'ko';
+  return 'en';
+}
+
+function musicYtPost_(endpoint, payload, gl) {
+  var region = musicNormGl_(gl);
+  var body = Object.assign({
+    context: {
+      client: {
+        clientName: 'WEB_REMIX',
+        clientVersion: '1.20250101.01.00',
+        hl: musicGlToHl_(region),
+        gl: region
+      }
+    }
+  }, payload || {});
+  var resp = UrlFetchApp.fetch('https://music.youtube.com/youtubei/v1/' + endpoint + '?prettyPrint=false', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'User-Agent': NICO_UA,
+      'Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'Accept-Language': region === 'JP' ? 'ja-JP,ja;q=0.9,en;q=0.7' : 'en-US,en;q=0.9'
+    },
+    payload: JSON.stringify(body),
+    muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() !== 200) {
+    throw new Error('YouTube Music API HTTP ' + resp.getResponseCode());
+  }
+  return JSON.parse(resp.getContentText('UTF-8'));
+}
+
+function musicExtractBrowseIdFromRuns_(runs) {
+  if (!Array.isArray(runs)) return '';
+  for (var i = 0; i < runs.length; i++) {
+    var bid = runs[i] && runs[i].navigationEndpoint && runs[i].navigationEndpoint.browseEndpoint && runs[i].navigationEndpoint.browseEndpoint.browseId;
+    if (bid) return String(bid);
+  }
+  return '';
+}
+
+function musicParseResponsiveItem_(r) {
+  if (!r) return null;
+  var vid = (r.playlistItemData && r.playlistItemData.videoId) ||
+    (r.navigationEndpoint && r.navigationEndpoint.watchEndpoint && r.navigationEndpoint.watchEndpoint.videoId) ||
+    (r.overlay && r.overlay.musicItemThumbnailOverlayRenderer && r.overlay.musicItemThumbnailOverlayRenderer.content &&
+      r.overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer &&
+      r.overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint &&
+      r.overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint &&
+      r.overlay.musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint.watchEndpoint.videoId) || '';
+  var navBrowseId = (r.navigationEndpoint && r.navigationEndpoint.browseEndpoint && r.navigationEndpoint.browseEndpoint.browseId) || '';
+  var flex = Array.isArray(r.flexColumns) ? r.flexColumns : [];
+  var titleRuns = (flex[0] && flex[0].musicResponsiveListItemFlexColumnRenderer && flex[0].musicResponsiveListItemFlexColumnRenderer.text && flex[0].musicResponsiveListItemFlexColumnRenderer.text.runs) || [];
+  var title = gmusicText_(flex[0] && flex[0].musicResponsiveListItemFlexColumnRenderer && flex[0].musicResponsiveListItemFlexColumnRenderer.text) || '';
+  var subRuns = (flex[1] && flex[1].musicResponsiveListItemFlexColumnRenderer && flex[1].musicResponsiveListItemFlexColumnRenderer.text && flex[1].musicResponsiveListItemFlexColumnRenderer.text.runs) || [];
+  var tokens = [];
+  var artistId = '';
+  var albumId = '';
+  var albumName = '';
+  var views = '';
+  for (var k = 0; k < subRuns.length; k++) {
+    var sr = subRuns[k];
+    var tk = String((sr && sr.text) || '').trim();
+    if (!tk || tk === '•' || tk === '·' || tk === '・') continue;
+    var bid = (sr && sr.navigationEndpoint && sr.navigationEndpoint.browseEndpoint && sr.navigationEndpoint.browseEndpoint.browseId) || '';
+    if (bid) {
+      if (bid.indexOf('UC') === 0 && !artistId) artistId = bid;
+      if (bid.indexOf('MPREb_') === 0 && !albumId) { albumId = bid; albumName = tk; }
+    }
+    if (/再生|views|回視聴/i.test(tk)) { views = tk; continue; }
+    if (/^(曲|ビデオ|動画|song|songs|video|videos|アルバム|album|シングル|single|ep|アーティスト|artist|プレイリスト|playlist|ライブ|live)$/i.test(tk)) continue;
+    tokens.push(tk);
+  }
+  if (!artistId) artistId = musicExtractBrowseIdFromRuns_(titleRuns);
+  var dur = gmusicText_(r.fixedColumns && r.fixedColumns[0] && r.fixedColumns[0].musicResponsiveListItemFixedColumnRenderer && r.fixedColumns[0].musicResponsiveListItemFixedColumnRenderer.text);
+  if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(dur)) {
+    if (tokens.length > 0 && /^\d{1,2}:\d{2}(:\d{2})?$/.test(tokens[tokens.length - 1])) {
+      dur = tokens.pop();
+    } else {
+      dur = '';
+    }
+  }
+  var thumb = gmusicPickThumb_(r.thumbnail) || (vid ? ('https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg') : '');
+  if (vid && /^[A-Za-z0-9_-]{6,20}$/.test(vid)) {
+    var tr = {
+      id: vid,
+      title: title || vid,
+      artist: tokens[0] || 'YouTube Music',
+      duration: dur,
+      durationSeconds: gmusicParseDurSec_(dur),
+      thumbnail: thumb
+    };
+    if (artistId) tr.artistId = artistId;
+    if (albumName || (tokens.length >= 2 && !/^\d{4}$/.test(tokens[1]))) tr.album = albumName || tokens[1];
+    if (albumId) tr.albumId = albumId;
+    if (views) tr.views = views;
+    return { kind: 'track', item: tr };
+  }
+  if (navBrowseId) {
+    if (navBrowseId.indexOf('UC') === 0) {
+      return { kind: 'artist', item: { id: navBrowseId, name: title || 'Artist', subscribers: tokens[0] || '', thumbnail: thumb } };
+    }
+    if (navBrowseId.indexOf('MPREb_') === 0) {
+      return { kind: 'album', item: { id: navBrowseId, title: title || 'Album', artist: tokens[0] || 'Artist', artistId: artistId || undefined, year: tokens[1] || '', thumbnail: thumb } };
+    }
+    if (navBrowseId.indexOf('VL') === 0 || navBrowseId.indexOf('PL') === 0 || navBrowseId.indexOf('RD') === 0) {
+      return { kind: 'playlist', item: { id: navBrowseId, title: title || 'Playlist', author: tokens[0] || '', itemCount: tokens[1] || '', thumbnail: thumb } };
+    }
+  }
+  return null;
+}
+
+function musicParseTwoRowItem_(t) {
+  if (!t) return null;
+  var title = gmusicText_(t.title);
+  var subtitle = gmusicText_(t.subtitle);
+  var subRuns = (t.subtitle && t.subtitle.runs) || [];
+  var artist = '';
+  var artistId = '';
+  var year = '';
+  for (var i = 0; i < subRuns.length; i++) {
+    var sr = subRuns[i];
+    var tx = String((sr && sr.text) || '').trim();
+    if (!tx || tx === '•' || tx === '·') continue;
+    var bid = (sr && sr.navigationEndpoint && sr.navigationEndpoint.browseEndpoint && sr.navigationEndpoint.browseEndpoint.browseId) || '';
+    if (bid && bid.indexOf('UC') === 0 && !artistId) artistId = bid;
+    if (/^\d{4}$/.test(tx)) { year = tx; continue; }
+    if (!artist && !/^(アルバム|album|シングル|single|ep|曲|song|ビデオ|video)$/i.test(tx)) artist = tx;
+  }
+  var vid = (t.navigationEndpoint && t.navigationEndpoint.watchEndpoint && t.navigationEndpoint.watchEndpoint.videoId) || '';
+  var browseId = (t.navigationEndpoint && t.navigationEndpoint.browseEndpoint && t.navigationEndpoint.browseEndpoint.browseId) || '';
+  var thumb = gmusicPickThumb_(t.thumbnailRenderer) || (vid ? ('https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg') : '');
+  if (vid && /^[A-Za-z0-9_-]{6,20}$/.test(vid)) {
+    return {
+      kind: 'video',
+      item: {
+        id: vid,
+        title: title || vid,
+        artist: artist || subtitle || 'YouTube Music',
+        artistId: artistId || undefined,
+        thumbnail: thumb,
+        views: subtitle || ''
+      }
+    };
+  }
+  if (browseId) {
+    if (browseId.indexOf('MPREb_') === 0) {
+      return {
+        kind: 'album',
+        item: { id: browseId, title: title || 'Album', artist: artist || 'Artist', artistId: artistId || undefined, year: year, thumbnail: thumb }
+      };
+    }
+    if (browseId.indexOf('UC') === 0) {
+      return {
+        kind: 'artist',
+        item: { id: browseId, name: title || 'Artist', thumbnail: thumb }
+      };
+    }
+    return {
+      kind: 'playlist',
+      item: { id: browseId, title: title || 'Playlist', author: artist || '', thumbnail: thumb }
+    };
+  }
+  return null;
+}
+
+function musicSearchInternal_(q, type, gl, limit) {
+  var cleanQ = String(q || '').trim();
+  if (!cleanQ) return { results: [], songs: [], videos: [], albums: [], artists: [], playlists: [] };
+  var region = musicNormGl_(gl);
+  var normType = String(type || 'all').toLowerCase();
+  var params = '';
+  if (normType === 'song' || normType === 'songs') params = 'EgWKAQIIAWoKEAMQBBAJEAoQBQ==';
+  else if (normType === 'video' || normType === 'videos') params = 'EgWKAQIQAWoKEAMQBBAJEAoQBQ==';
+  else if (normType === 'album' || normType === 'albums') params = 'EgWKAQIYAWoKEAMQBBAJEAoQBQ==';
+  else if (normType === 'artist' || normType === 'artists') params = 'EgWKAQIgAWoKEAMQBBAJEAoQBQ==';
+  else if (normType === 'playlist' || normType === 'playlists') params = 'EgWKAQIoAWoKEAMQBBAJEAoQBQ==';
+
+  var payload = { query: cleanQ };
+  if (params) payload.params = params;
+  var data = musicYtPost_('search', payload, region);
+  var tabs = (data && data.contents && data.contents.tabbedSearchResultsRenderer && data.contents.tabbedSearchResultsRenderer.tabs) || [];
+  var sections = (tabs[0] && tabs[0].tabRenderer && tabs[0].tabRenderer.content && tabs[0].tabRenderer.content.sectionListRenderer && tabs[0].tabRenderer.content.sectionListRenderer.contents) || [];
+
+  var songs = [];
+  var videos = [];
+  var albums = [];
+  var artists = [];
+  var playlists = [];
+  var seen = {};
+  var cap = Math.min(40, Math.max(5, Number(limit) || 25));
+
+  for (var i = 0; i < sections.length; i++) {
+    var sec = sections[i];
+    var list = (sec && sec.musicShelfRenderer && sec.musicShelfRenderer.contents) ||
+      (sec && sec.musicCardShelfRenderer && sec.musicCardShelfRenderer.contents) || [];
+    for (var j = 0; j < list.length; j++) {
+      var parsed = musicParseResponsiveItem_(list[j] && list[j].musicResponsiveListItemRenderer);
+      if (!parsed || !parsed.item || !parsed.item.id) continue;
+      var dedupeKey = parsed.kind + ':' + parsed.item.id;
+      if (seen[dedupeKey]) continue;
+      seen[dedupeKey] = true;
+      if (parsed.kind === 'track') {
+        if (normType === 'video' || normType === 'videos') {
+          if (videos.length < cap) videos.push(parsed.item);
+        } else {
+          if (songs.length < cap) songs.push(parsed.item);
+        }
+      } else if (parsed.kind === 'album' && albums.length < cap) {
+        albums.push(parsed.item);
+      } else if (parsed.kind === 'artist' && artists.length < cap) {
+        artists.push(parsed.item);
+      } else if (parsed.kind === 'playlist' && playlists.length < cap) {
+        playlists.push(parsed.item);
+      }
+    }
+  }
+
+  var results = [];
+  if (normType === 'video' || normType === 'videos') results = videos;
+  else if (normType === 'album' || normType === 'albums') results = albums;
+  else if (normType === 'artist' || normType === 'artists') results = artists;
+  else if (normType === 'playlist' || normType === 'playlists') results = playlists;
+  else results = songs.concat(videos, albums, artists, playlists);
+
+  return { results: results, songs: songs, videos: videos, albums: albums, artists: artists, playlists: playlists };
+}
+
+function musicToOriconList_(songs, rankType, label) {
+  var out = [];
+  for (var i = 0; i < songs.length && i < 20; i++) {
+    var s = songs[i];
+    out.push({
+      id: s.id,
+      rank: i + 1,
+      title: s.title,
+      artist: s.artist,
+      artistId: s.artistId,
+      album: s.album,
+      duration: s.duration || '',
+      durationSeconds: s.durationSeconds || 0,
+      thumbnail: s.thumbnail,
+      metric: label + ' #' + (i + 1),
+      rankType: rankType
+    });
+  }
+  return out;
+}
+
+function handleMusicOricon_(query) {
+  var type = String(query.type || 'streaming').toLowerCase() === 'digital' ? 'digital' : 'streaming';
+  var cacheKey = 'gm_ori_v1_' + type;
+  var cached = cacheGetChunked_(cacheKey);
+  if (cached) return jsonRes_(200, JSON.parse(cached));
+
+  var q = type === 'digital' ? '日本 最新 ダウンロード ヒット曲' : 'J-POP ランキング ヒット曲';
+  var found = musicSearchInternal_(q, 'song', 'JP', 20);
+  var items = musicToOriconList_(found.songs, type, type === 'digital' ? 'デジタル人気' : '急上昇');
+  var outObj = {
+    type: type,
+    chartName: type === 'streaming' ? '日本人気ランキング' : '日本ダウンロードランキング',
+    updatedAt: new Date().toISOString(),
+    items: items
+  };
+  if (items.length > 0) cachePutChunked_(cacheKey, JSON.stringify(outObj), 21600);
+  return jsonRes_(200, outObj);
+}
+
+function handleMusicExplore_(query) {
+  var region = musicNormGl_(query.gl);
+  var cacheKey = 'gm_exp_v1_' + region;
+  var cached = cacheGetChunked_(cacheKey);
+  if (cached) return jsonRes_(200, JSON.parse(cached));
+
+  var trending = [];
+  var newReleases = [];
+  var moodsAndGenres = [];
+  var musicVideos = [];
+
+  try {
+    var data = musicYtPost_('browse', { browseId: 'FEmusic_explore' }, region);
+    var secs = (data && data.contents && data.contents.singleColumnBrowseResultsRenderer &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs[0] &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer &&
+      data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents) || [];
+
+    for (var i = 0; i < secs.length; i++) {
+      var carousel = secs[i] && secs[i].musicCarouselShelfRenderer;
+      if (!carousel) continue;
+      var headerTitle = gmusicText_(carousel.header && carousel.header.musicCarouselShelfBasicHeaderRenderer && carousel.header.musicCarouselShelfBasicHeaderRenderer.title).toLowerCase();
+      var contents = Array.isArray(carousel.contents) ? carousel.contents : [];
+      var isMood = /mood|genre|ムード|気分|ジャンル/.test(headerTitle);
+      var isNew = /new|release|新作|新着|アルバム|リリース/.test(headerTitle);
+      var isVideo = /video|ビデオ|動画|mv/.test(headerTitle);
+
+      for (var j = 0; j < contents.length; j++) {
+        var c = contents[j];
+        if (isMood && c.musicNavigationButtonRenderer) {
+          var btn = c.musicNavigationButtonRenderer;
+          var label = gmusicText_(btn.buttonText);
+          var params = (btn.clickCommand && btn.clickCommand.browseEndpoint && btn.clickCommand.browseEndpoint.params) || '';
+          if (label) moodsAndGenres.push({ title: label, params: params });
+          continue;
+        }
+        if (c.musicResponsiveListItemRenderer) {
+          var pr = musicParseResponsiveItem_(c.musicResponsiveListItemRenderer);
+          if (pr && pr.kind === 'track') {
+            if (isVideo) musicVideos.push(pr.item);
+            else trending.push(pr.item);
+          } else if (pr && pr.kind === 'album') {
+            newReleases.push(pr.item);
+          }
+          continue;
+        }
+        if (c.musicTwoRowItemRenderer) {
+          var p2 = musicParseTwoRowItem_(c.musicTwoRowItemRenderer);
+          if (!p2) continue;
+          if (p2.kind === 'album' || isNew) {
+            if (p2.kind === 'album') newReleases.push(p2.item);
+          } else if (p2.kind === 'video') {
+            musicVideos.push(p2.item);
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  if (trending.length === 0) {
+    var seedQ = region === 'JP' ? 'J-POP ヒット チャート' : (region === 'KR' ? 'K-POP Top Hits' : 'Top Hits');
+    var fallback = musicSearchInternal_(seedQ, 'song', region, 20);
+    trending = fallback.songs;
+  }
+
+  var oriconRanking = musicToOriconList_(trending, 'streaming', '急上昇');
+  var oriconDigital = musicToOriconList_(trending.slice(0, 20), 'digital', 'デジタル人気');
+
+  var outObj = {
+    trending: trending.slice(0, 25),
+    newReleases: newReleases.slice(0, 20),
+    moodsAndGenres: moodsAndGenres.slice(0, 16),
+    musicVideos: musicVideos.slice(0, 20),
+    oriconRanking: oriconRanking,
+    oriconDigital: oriconDigital,
+    region: region
+  };
+  if (outObj.trending.length > 0) cachePutChunked_(cacheKey, JSON.stringify(outObj), 3600);
+  return jsonRes_(200, outObj);
+}
+
+function musicParseLrcLines_(syncedStr) {
+  var lines = String(syncedStr || '').split(/\r?\n/);
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var m = lines[i].match(/^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/);
+    if (!m) continue;
+    var min = parseInt(m[1], 10) || 0;
+    var sec = parseInt(m[2], 10) || 0;
+    var frac = m[3] ? parseInt(m[3].padEnd ? m[3].padEnd(3, '0') : (m[3] + '00').slice(0, 3), 10) : 0;
+    out.push({ time: min * 60 + sec + frac / 1000, text: m[4] || '' });
+  }
+  return out;
+}
+
+function handleMusicLyricsById_(videoId, query) {
+  var title = String(query.title || '').trim();
+  var artist = String(query.artist || '').trim();
+  var duration = Number(query.duration || 0);
+  var rawRes = handleGmusicLyrics_({ title: title, artist: artist, duration: duration });
+  var parsed = JSON.parse(rawRes.body || '{}');
+  var syncedLines = parsed.syncedLyrics ? musicParseLrcLines_(parsed.syncedLyrics) : [];
+  var plain = String(parsed.plainLyrics || '');
+  var available = syncedLines.length > 0 || plain.length > 0;
+  return jsonRes_(200, {
+    available: available,
+    isSynced: syncedLines.length > 0,
+    syncedLyrics: syncedLines.length > 0 ? syncedLines : undefined,
+    lyrics: plain || syncedLines.map(function (l) { return l.text; }).join('\n'),
+    source: available ? 'LRCLIB' : '',
+    matchedTitle: parsed.trackName || title,
+    matchedArtist: parsed.artistName || artist
+  });
+}
+
+function handleMusicRelatedById_(videoId) {
+  var rawRes = handleGmusicRelated_({ id: videoId });
+  var parsed = JSON.parse(rawRes.body || '{}');
+  var items = Array.isArray(parsed.items) ? parsed.items : [];
+  var related = items.map(function (x) {
+    return {
+      id: x.id,
+      title: x.title,
+      artist: x.artist,
+      album: x.album || '',
+      duration: x.duration || '',
+      durationSeconds: x.durationSec || gmusicParseDurSec_(x.duration),
+      thumbnail: x.thumbnail
+    };
+  });
+  return jsonRes_(200, { related: related });
+}
+
+function handleMusicTrackDetails_(videoId) {
+  var vid = String(videoId || '').trim();
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(vid)) return jsonRes_(404, { error: 'Invalid videoId' });
+  var cacheKey = 'gm_trk_' + vid;
+  var cached = cacheGetChunked_(cacheKey);
+  if (cached) return jsonRes_(200, JSON.parse(cached));
+
+  var data = musicYtPost_('player', { videoId: vid }, 'JP');
+  var vd = (data && data.videoDetails) || {};
+  var thumbs = (vd.thumbnail && vd.thumbnail.thumbnails) || [];
+  var bestThumb = thumbs.length ? String(thumbs[thumbs.length - 1].url || '') : ('https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg');
+  var durSec = parseInt(vd.lengthSeconds, 10) || 0;
+  var mm = Math.floor(durSec / 60);
+  var ss = durSec % 60;
+  var outObj = {
+    track: {
+      id: vid,
+      title: String(vd.title || vid),
+      artist: String(vd.author || 'YouTube Music'),
+      artistId: vd.channelId ? String(vd.channelId) : undefined,
+      duration: durSec > 0 ? (mm + ':' + (ss < 10 ? '0' : '') + ss) : '',
+      durationSeconds: durSec,
+      thumbnail: bestThumb,
+      views: vd.viewCount ? String(vd.viewCount) : ''
+    },
+    details: {
+      viewCount: vd.viewCount ? Number(vd.viewCount) : undefined,
+      viewCountText: vd.viewCount ? String(vd.viewCount) : undefined,
+      description: String(vd.shortDescription || ''),
+      channelId: vd.channelId ? String(vd.channelId) : undefined,
+      keywords: Array.isArray(vd.keywords) ? vd.keywords.slice(0, 12) : []
+    }
+  };
+  cachePutChunked_(cacheKey, JSON.stringify(outObj), 3600);
+  return jsonRes_(200, outObj);
+}
+
+function handleMusicBrowseEntity_(kind, entityId) {
+  var id = String(entityId || '').trim();
+  if (!id || id.length > 100) return jsonRes_(400, { error: 'Invalid ID' });
+  var browseId = (kind === 'playlist' && id.indexOf('PL') === 0) ? ('VL' + id) : id;
+  var cacheKey = 'gm_br_' + kind + '_' + hashKey_(browseId);
+  var cached = cacheGetChunked_(cacheKey);
+  if (cached) return jsonRes_(200, JSON.parse(cached));
+
+  var data = musicYtPost_('browse', { browseId: browseId }, 'JP');
+  var hObj = (data && data.header && (data.header.musicImmersiveHeaderRenderer || data.header.musicDetailHeaderRenderer || data.header.musicResponsiveHeaderRenderer)) || {};
+  var title = gmusicText_(hObj.title) || id;
+  var subtitle = gmusicText_(hObj.subtitle || hObj.secondSubtitle);
+  var thumb = gmusicPickThumb_(hObj.thumbnail) || '';
+  var secs = (data && data.contents && data.contents.singleColumnBrowseResultsRenderer && data.contents.singleColumnBrowseResultsRenderer.tabs &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0] && data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer &&
+    data.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents) ||
+    (data && data.contents && data.contents.twoColumnBrowseResultsRenderer && data.contents.twoColumnBrowseResultsRenderer.secondaryContents &&
+      data.contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer &&
+      data.contents.twoColumnBrowseResultsRenderer.secondaryContents.sectionListRenderer.contents) || [];
+
+  var tracks = [];
+  var albums = [];
+  var singles = [];
+  for (var i = 0; i < secs.length; i++) {
+    var sec = secs[i];
+    var list = (sec && sec.musicShelfRenderer && sec.musicShelfRenderer.contents) ||
+      (sec && sec.musicPlaylistShelfRenderer && sec.musicPlaylistShelfRenderer.contents) ||
+      (sec && sec.musicCarouselShelfRenderer && sec.musicCarouselShelfRenderer.contents) || [];
+    for (var j = 0; j < list.length; j++) {
+      var item = list[j];
+      if (item.musicResponsiveListItemRenderer) {
+        var p = musicParseResponsiveItem_(item.musicResponsiveListItemRenderer);
+        if (p && p.kind === 'track') {
+          p.item.index = tracks.length + 1;
+          if (!p.item.thumbnail && thumb) p.item.thumbnail = thumb;
+          tracks.push(p.item);
+        }
+      } else if (item.musicTwoRowItemRenderer) {
+        var p2 = musicParseTwoRowItem_(item.musicTwoRowItemRenderer);
+        if (p2 && p2.kind === 'album') {
+          if (/シングル|single/i.test(String(p2.item.year || ''))) singles.push(p2.item);
+          else albums.push(p2.item);
+        }
+      }
+    }
+  }
+
+  var outObj;
+  if (kind === 'artist') {
+    outObj = {
+      header: { id: id, name: title, subscribers: subtitle, thumbnail: thumb, description: gmusicText_(hObj.description) },
+      topSongs: tracks.slice(0, 20),
+      albums: albums.slice(0, 20),
+      singles: singles.slice(0, 20)
+    };
+  } else if (kind === 'album') {
+    outObj = {
+      header: { id: id, title: title, artist: subtitle || 'Artist', thumbnail: thumb, trackCount: tracks.length },
+      tracks: tracks
+    };
+  } else {
+    outObj = {
+      header: { id: id, title: title, author: subtitle || '', itemCount: String(tracks.length), thumbnail: thumb },
+      tracks: tracks
+    };
+  }
+  cachePutChunked_(cacheKey, JSON.stringify(outObj), 3600);
+  return jsonRes_(200, outObj);
+}
+
+function handleMusicApi_(pathname, method, query, reqHeaders, body) {
+  var mUpper = String(method || 'GET').toUpperCase();
+  if (pathname === '/api/music/top5') return handleGmusicTop5_();
+  if (pathname === '/api/music/oricon') return handleMusicOricon_(query);
+  if (pathname === '/api/music/explore') return handleMusicExplore_(query);
+  if (pathname === '/api/music/suggestions') {
+    var sgRes = handleGmusicSuggestions_(query);
+    var sgParsed = JSON.parse(sgRes.body || '{}');
+    return jsonRes_(200, { suggestions: Array.isArray(sgParsed.suggestions) ? sgParsed.suggestions : [], conversions: [] });
+  }
+  if (pathname === '/api/music/search') {
+    var region = musicNormGl_(query.gl);
+    var type = String(query.type || 'all');
+    var q = String(query.q || '').trim();
+    if (!q) return jsonRes_(200, { results: [], songs: [], videos: [], albums: [], artists: [], playlists: [], type: type, region: region });
+    var found = musicSearchInternal_(q, type, region, 25);
+    found.type = type;
+    found.region = region;
+    found.query = q;
+    return jsonRes_(200, found);
+  }
+  if (pathname === '/api/music/spotify/search') {
+    var sq = String(query.q || '').trim();
+    var sRegion = musicNormGl_(query.gl);
+    if (!sq) return jsonRes_(200, { tracks: [], query: sq, region: sRegion });
+    var sFound = musicSearchInternal_(sq, 'song', sRegion, 20);
+    return jsonRes_(200, { tracks: sFound.songs, query: sq, region: sRegion });
+  }
+  if (pathname === '/api/music/spotify/curated') return jsonRes_(200, { playlists: [] });
+  if (pathname.indexOf('/api/music/spotify/curated/') === 0) return jsonRes_(404, { error: 'Not found' });
+  if (pathname === '/api/music/featured/higedan') {
+    var hCacheKey = 'gm_feat_higedan';
+    var hCached = cacheGetChunked_(hCacheKey);
+    if (hCached) return jsonRes_(200, JSON.parse(hCached));
+    var hFound = musicSearchInternal_('Official髭男dism 人気曲', 'song', 'JP', 15);
+    var hOut = { artist: 'Official髭男dism', tagline: '人気代表曲ピックアップ', songs: hFound.songs };
+    if (hOut.songs.length > 0) cachePutChunked_(hCacheKey, JSON.stringify(hOut), 21600);
+    return jsonRes_(200, hOut);
+  }
+  if (pathname === '/api/music/mood-recommend') {
+    var mood = String(query.mood || 'chill').trim();
+    var artist = String(query.artist || '').trim();
+    var mq = (artist ? artist + ' ' : '') + mood + ' J-POP';
+    var mFound = musicSearchInternal_(mq, 'song', 'JP', 15);
+    return jsonRes_(200, {
+      success: true,
+      mood: { id: mood, name: mood, icon: '🎵', tagline: mood + ' におすすめのプレイリスト' },
+      artist: artist || null,
+      title: artist ? (artist + ' · ' + mood) : (mood + ' セレクション'),
+      tagline: 'YouTube Music から自動選曲',
+      cover: (mFound.songs[0] && mFound.songs[0].thumbnail) || '',
+      tracks: mFound.songs
+    });
+  }
+  if (pathname === '/api/music/lyrics/search') {
+    var lq = String(query.q || '').trim();
+    if (!lq) return jsonRes_(200, { results: [] });
+    var lr = UrlFetchApp.fetch('https://lrclib.net/api/search?q=' + encodeURIComponent(lq), {
+      method: 'get', headers: { 'User-Agent': 'kaito-music/1.0' }, muteHttpExceptions: true
+    });
+    var list = lr.getResponseCode() === 200 ? JSON.parse(lr.getContentText('UTF-8')) : [];
+    return jsonRes_(200, { results: Array.isArray(list) ? list.slice(0, 15) : [] });
+  }
+  var mLyrics = pathname.match(/^\/api\/music\/lyrics\/([^\/]+)$/);
+  if (mLyrics) return handleMusicLyricsById_(decodeURIComponent(mLyrics[1]), query);
+  var mRel = pathname.match(/^\/api\/music\/related\/([^\/]+)$/);
+  if (mRel) return handleMusicRelatedById_(decodeURIComponent(mRel[1]));
+  var mTrk = pathname.match(/^\/api\/music\/track\/([^\/]+)$/);
+  if (mTrk) return handleMusicTrackDetails_(decodeURIComponent(mTrk[1]));
+  var mArt = pathname.match(/^\/api\/music\/artist\/([^\/]+)$/);
+  if (mArt) return handleMusicBrowseEntity_('artist', decodeURIComponent(mArt[1]));
+  var mAlb = pathname.match(/^\/api\/music\/album\/([^\/]+)$/);
+  if (mAlb) return handleMusicBrowseEntity_('album', decodeURIComponent(mAlb[1]));
+  var mPl = pathname.match(/^\/api\/music\/playlist\/([^\/]+)$/);
+  if (mPl) return handleMusicBrowseEntity_('playlist', decodeURIComponent(mPl[1]));
+  if (pathname === '/api/music/audio-stream/capability') return jsonRes_(200, { available: false });
+  if (pathname.indexOf('/api/music/audio-stream/info/') === 0) return jsonRes_(404, { available: false });
+  if (pathname === '/api/music/mv-canvas') return jsonRes_(200, { available: false });
+  if (pathname.indexOf('/api/music/comment-emotions/') === 0) return jsonRes_(200, { success: false, emotionTags: [], sampleComments: [], analyzedCount: 0 });
+  if (pathname.indexOf('/api/music/timestamps/') === 0) return jsonRes_(200, { timestamps: [], heatMarkers: [], highlightStartSec: 0, totalCommentTimestamps: 0 });
+  if (pathname === '/api/music/artist-setlists') return jsonRes_(200, { setlists: [] });
+  if (pathname === '/api/music/classical') return jsonRes_(200, { tracks: [], composers: [] });
+  if (pathname === '/api/music/mood-bpm') return jsonRes_(200, { tracks: [] });
+  if (pathname === '/api/music/execute' && mUpper === 'POST') {
+    var payload = {};
+    try { payload = JSON.parse(String(body || '{}')); } catch (e) {}
+    if (payload.action === 'search' && payload.query) {
+      return jsonRes_(200, musicSearchInternal_(payload.query, payload.type || 'song', 'JP', 20));
+    }
+    return jsonRes_(200, { ok: true, results: [] });
+  }
+  return jsonRes_(501, { ok: false, error: 'この音楽APIはGAS版では非対応です' });
+}
+
 /* ---------- Real In-App Playback Counter & TOP 5 (ScriptProperties) ---------- */
 
 var GM_PLAY_STATS_KEY = 'gm_play_stats_v1';
@@ -5594,8 +6214,8 @@ function apiRequest(reqUrl, method, headers, body) {
     if (pathname.indexOf('/api/dl-yt/') === 0) {
       return handleDownloaderApi_(pathname, query, safeHeaders);
     }
-    if (pathname === '/api/music/top5') {
-      return handleGmusicTop5_();
+    if (pathname.indexOf('/api/music/') === 0) {
+      return handleMusicApi_(pathname, method, query, safeHeaders, body);
     }
     if (pathname === '/api/telemetry/playback' && String(method || '').toUpperCase() === 'POST') {
       return handleGmusicPlaybackTelemetry_(body);
