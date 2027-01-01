@@ -1,41 +1,78 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
+  Bell,
+  BellOff,
   Bookmark,
+  Calendar,
+  Camera,
   Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Copy,
   Download,
+  EyeOff,
   FileText,
   Flag,
+  FolderOpen,
   Forward,
   Image as ImageIcon,
   KeyRound,
+  Link2,
+  List,
   Loader2,
   Lock,
   LogOut,
+  Menu,
   MessageCircle,
   MessagesSquare,
+  Mic,
   MoreHorizontal,
   Paperclip,
   Phone,
+  Pin,
   Plus,
+  QrCode,
   RefreshCw,
   Reply,
   Scan,
   Search,
   Send,
   Settings,
+  Share2,
   ShieldAlert,
   Smile,
+  Square,
+  Star,
   TextSelect,
   Trash2,
   User as UserIcon,
+  UserPlus,
   Users,
   Video,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { ActiveService } from '../App';
 import { isGasRuntime } from '../utils/runtime';
+import {
+  AddFriendModal,
+  CHAT_WALLPAPER_PRESETS,
+  DEFAULT_LINE_PREFS,
+  EmojiPickerPopover,
+  GroupOrSquareModal,
+  LineSettingsModal,
+  RoomExtrasPanel,
+  TalkToolsModal,
+  ThreadPanel,
+  playChime,
+  showDesktopNotification,
+  type ExtraMessage,
+  type LinePrefs,
+} from './LineExtras';
 
 interface LineAppProps {
   activeApp: ActiveService;
@@ -666,7 +703,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   // Main client state
   const [mainTab, setMainTab] = useState<MainTab>('chats');
-  const [chatFilter, setChatFilter] = useState<'all' | 'direct' | 'group' | 'square'>('all');
+  const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'favorite' | 'direct' | 'group' | 'square'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [friends, setFriends] = useState<LineFriend[]>([]);
   const [chats, setChats] = useState<LineChat[]>([]);
@@ -722,6 +759,99 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const [copiedExport, setCopiedExport] = useState<boolean>(false);
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
 
+  // Room info drawer (IMG_0155 OpenChat / IMG_0156 Talk & Group)
+  const [roomInfoOpen, setRoomInfoOpen] = useState<boolean>(false);
+  const [roomInfoSubView, setRoomInfoSubView] = useState<'menu' | 'members' | 'media' | 'links' | 'files' | 'notes'>('menu');
+  const [roomInfo, setRoomInfo] = useState<{
+    mid: string;
+    type: 'direct' | 'group' | 'square';
+    memberCount: number;
+    members: Array<{
+      mid: string;
+      displayName: string;
+      pictureUrl: string;
+      statusMessage?: string;
+      isSelf?: boolean;
+      role?: string;
+    }>;
+    inviteUrl: string;
+  } | null>(null);
+  const [loadingRoomInfo, setLoadingRoomInfo] = useState<boolean>(false);
+  const [mutedRooms, setMutedRooms] = useState<Set<string>>(() => new Set());
+  const [confirmRoomAction, setConfirmRoomAction] = useState<'leave' | 'block' | null>(null);
+  const [roomActionBusy, setRoomActionBusy] = useState<boolean>(false);
+
+  // Profile card (self IMG_0157 & other user), edit screen (IMG_0158), QR modal (IMG_0159)
+  const [profileModal, setProfileModal] = useState<{
+    mid: string;
+    isSelf: boolean;
+    fallbackName?: string;
+    fallbackPictureUrl?: string;
+    isSquareMember?: boolean;
+  } | null>(null);
+  const [profileDetail, setProfileDetail] = useState<{
+    mid: string;
+    displayName: string;
+    statusMessage: string;
+    pictureUrl: string;
+    coverUrl?: string;
+    userid?: string;
+    phone?: string;
+    birthday?: string;
+    isSelf: boolean;
+    isSquareMember?: boolean;
+  } | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState<boolean>(false);
+  const [confirmProfileBlock, setConfirmProfileBlock] = useState<boolean>(false);
+
+  const [profileEditOpen, setProfileEditOpen] = useState<boolean>(false);
+  const [editDisplayName, setEditDisplayName] = useState<string>('');
+  const [editStatusMessage, setEditStatusMessage] = useState<string>('');
+  const [savingProfile, setSavingProfile] = useState<boolean>(false);
+
+  const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [qrTicketData, setQrTicketData] = useState<{ ticketUrl: string; qrDataUrl: string } | null>(null);
+  const [loadingQr, setLoadingQr] = useState<boolean>(false);
+
+  // Extended LINE features state
+  const [prefs, setPrefs] = useState<LinePrefs>(() => {
+    try {
+      const raw = window.localStorage.getItem('line_prefs_v1');
+      if (raw) {
+        return { ...DEFAULT_LINE_PREFS, ...(JSON.parse(raw) as Partial<LinePrefs>) };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_LINE_PREFS;
+  });
+  const updatePrefs = useCallback((patch: Partial<LinePrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem('line_prefs_v1', JSON.stringify(next));
+      } catch {
+        // quota full
+      }
+      return next;
+    });
+  }, []);
+  const [msgLimit, setMsgLimit] = useState<number>(50);
+  const [emojiOpen, setEmojiOpen] = useState<boolean>(false);
+  const [addFriendOpen, setAddFriendOpen] = useState<boolean>(false);
+  const [groupSquareOpen, setGroupSquareOpen] = useState<boolean>(false);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(false);
+  const [threadParent, setThreadParent] = useState<LineMessage | null>(null);
+  const [roomExtrasMode, setRoomExtrasMode] = useState<'albums' | 'notes' | 'events' | 'group_admin' | null>(null);
+  const [inChatSearchOpen, setInChatSearchOpen] = useState<boolean>(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState<string>('');
+  const [inChatMatchIdx, setInChatMatchIdx] = useState<number>(0);
+  const [roomAnnouncement, setRoomAnnouncement] = useState<string>('');
+  const [pendingMentions, setPendingMentions] = useState<Array<{ mid: string; displayName: string }>>([]);
+  const [recording, setRecording] = useState<boolean>(false);
+  const [editUserId, setEditUserId] = useState<string>('');
+  const [savingUserId, setSavingUserId] = useState<boolean>(false);
+
   const msgEndRef = useRef<HTMLDivElement | null>(null);
   const qrPollRef = useRef<number | null>(null);
   const pwPollRef = useRef<number | null>(null);
@@ -730,6 +860,12 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const prevUnreadRef = useRef<number | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const pinnedAnnouncementsRef = useRef<Record<string, string>>(prefs.pinnedAnnouncements);
+  pinnedAnnouncementsRef.current = prefs.pinnedAnnouncements;
+  const skipNextAutoScrollRef = useRef<boolean>(false);
 
   const saveSession = useCallback((sid: string, nextProfile: LineProfile) => {
     setSessionId(sid);
@@ -1040,13 +1176,14 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
   }, [loadDirectory, profile, sessionId]);
 
   const loadMessages = useCallback(
-    async (to: string, showSpinner = false) => {
+    async (to: string, showSpinner = false, limitOverride?: number) => {
       if (!sessionId || !to) return;
       if (showSpinner) setLoadingMessages(true);
       setChatError('');
       try {
+        const useLimit = limitOverride ?? msgLimit;
         const res = await fetch(
-          `/api/line/messages?to=${encodeURIComponent(to)}&limit=40`,
+          `/api/line/messages?to=${encodeURIComponent(to)}&limit=${useLimit}`,
           { headers: { 'x-line-session': sessionId } },
         );
         if (res.status === 401) {
@@ -1064,20 +1201,63 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
         if (showSpinner) setLoadingMessages(false);
       }
     },
-    [clearSession, sessionId],
+    [clearSession, msgLimit, sessionId],
   );
 
-  // Poll active conversation every 4s
+  // Reset per-room state and load announcements when activeChat changes
+  useEffect(() => {
+    setMsgLimit(50);
+    setInChatSearchOpen(false);
+    setInChatSearchQuery('');
+    setInChatMatchIdx(0);
+    setPendingMentions([]);
+    setThreadParent(null);
+    if (!activeChat || !sessionId || !profile) {
+      setRoomAnnouncement('');
+      return;
+    }
+    const localPinned = pinnedAnnouncementsRef.current[activeChat.mid];
+    setRoomAnnouncement(localPinned || '');
+    void fetch(`/api/line/room/announcements?to=${encodeURIComponent(activeChat.mid)}`, {
+      headers: { 'x-line-session': sessionId },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { announcements?: Array<{ text: string }> } | null) => {
+        const first = d?.announcements?.[0]?.text;
+        if (first) setRoomAnnouncement(first);
+      })
+      .catch(() => {});
+  }, [activeChat?.mid, profile, sessionId]);
+
+  // Poll active conversation every 4s (when autoRefresh enabled and tab visible)
   useEffect(() => {
     if (!activeChat || !sessionId || !profile) return;
     void loadMessages(activeChat.mid, true);
+    if (!prefs.autoRefresh) return;
     const id = window.setInterval(() => {
-      void loadMessages(activeChat.mid, false);
+      if (document.visibilityState === 'visible') {
+        void loadMessages(activeChat.mid, false);
+      }
     }, 4000);
     return () => window.clearInterval(id);
-  }, [activeChat, loadMessages, profile, sessionId]);
+  }, [activeChat, loadMessages, prefs.autoRefresh, profile, sessionId]);
+
+  // Auto-refresh directory every 15s for real-time unread notifications
+  useEffect(() => {
+    if (!profile || !sessionId || !prefs.autoRefresh) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadDirectory();
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [loadDirectory, prefs.autoRefresh, profile, sessionId]);
 
   useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false;
+      return;
+    }
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activeChat?.mid]);
 
@@ -1418,6 +1598,59 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
   };
 
+  const sendDirectText = useCallback(
+    async (text: string, relatedMessageId?: string, mentionsPayload?: Array<{ mid: string; start: number; end: number }>) => {
+      if (!text || !activeChat || !sessionId) return false;
+      setSending(true);
+      setChatError('');
+      try {
+        const res = await fetch('/api/line/messages/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-line-session': sessionId,
+          },
+          body: JSON.stringify({
+            to: activeChat.mid,
+            text,
+            ...(relatedMessageId ? { relatedMessageId } : {}),
+            ...(mentionsPayload && mentionsPayload.length > 0 ? { mentions: mentionsPayload } : {}),
+          }),
+        });
+        const data = (await res.json()) as { message?: LineMessage; error?: string };
+        if (!res.ok || !data.message) {
+          throw new Error(data.error || '送信に失敗しました。');
+        }
+        const replySrc = relatedMessageId ? messages.find((m) => m.id === relatedMessageId) || replyingTo : null;
+        const nextMsg: LineMessage = replySrc
+          ? {
+              ...data.message,
+              relatedMessageId: replySrc.id,
+              replyPreview: {
+                id: replySrc.id,
+                senderName: replySrc.senderName || (activeChat.type === 'direct' ? activeChat.name : undefined),
+                text: replySrc.text || `[${replySrc.kind}]`,
+              },
+            }
+          : data.message;
+        setMessages((prev) => [...prev, nextMsg]);
+        setChats((prev) => {
+          const idx = prev.findIndex((c) => c.mid === activeChat.mid);
+          if (idx === -1) return prev;
+          const updated = { ...prev[idx], lastMessage: text, lastTime: nextMsg.createdTime };
+          return [updated, ...prev.filter((_, i) => i !== idx)];
+        });
+        return true;
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : '送信に失敗しました。');
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeChat, messages, replyingTo, sessionId],
+  );
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (pendingAttachment && !uploading) {
@@ -1426,55 +1659,149 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
     const text = composerText.trim();
     if (!text || !activeChat || !sessionId || sending) return;
-    const replyTarget = replyingTo;
-    setSending(true);
-    setChatError('');
-    try {
-      const res = await fetch('/api/line/messages/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-line-session': sessionId,
-        },
-        body: JSON.stringify({
-          to: activeChat.mid,
-          text,
-          ...(replyTarget?.id ? { relatedMessageId: replyTarget.id } : {}),
-        }),
-      });
-      const data = (await res.json()) as { message?: LineMessage; error?: string };
-      if (!res.ok || !data.message) {
-        throw new Error(data.error || '送信に失敗しました。');
+    const mentionsPayload: Array<{ mid: string; start: number; end: number }> = [];
+    for (const pm of pendingMentions) {
+      const token = `@${pm.displayName}`;
+      const start = text.indexOf(token);
+      if (start >= 0) {
+        mentionsPayload.push({ mid: pm.mid, start, end: start + token.length });
       }
-      const nextMsg: LineMessage = replyTarget
-        ? {
-            ...data.message,
-            relatedMessageId: replyTarget.id,
-            replyPreview: {
-              id: replyTarget.id,
-              senderName: replyTarget.senderName || (activeChat.type === 'direct' ? activeChat.name : undefined),
-              text: replyTarget.text || `[${replyTarget.kind}]`,
-            },
-          }
-        : data.message;
+    }
+    const ok = await sendDirectText(text, replyingTo?.id, mentionsPayload);
+    if (ok) {
       setComposerText('');
       setReplyingTo(null);
-      setMessages((prev) => [...prev, nextMsg]);
-      setChats((prev) => {
-        const idx = prev.findIndex((c) => c.mid === activeChat.mid);
-        if (idx === -1) return prev;
-        const updated = {
-          ...prev[idx],
-          lastMessage: text,
-          lastTime: nextMsg.createdTime,
-        };
-        return [updated, ...prev.filter((_, i) => i !== idx)];
-      });
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : '送信に失敗しました。');
-    } finally {
-      setSending(false);
+      setPendingMentions([]);
     }
+  };
+
+  const handleToggleVoiceRecord = async () => {
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    if (!activeChat || !sessionId) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const mimeType = rec.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 200) return;
+        const fileName = `voice-${Date.now()}.webm`;
+        setUploading(true);
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataBase64 = String(reader.result || '');
+          void fetch('/api/line/messages/upload', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-line-session': sessionId,
+            },
+            body: JSON.stringify({
+              to: activeChat.mid,
+              kind: 'audio',
+              fileName,
+              mimeType,
+              dataBase64,
+            }),
+          })
+            .then(async (r) => {
+              const d = (await r.json()) as { message?: LineMessage; error?: string };
+              if (!r.ok || !d.message) throw new Error(d.error || '音声送信に失敗しました');
+              setMessages((prev) => [...prev, d.message!]);
+              showToast('音声メッセージを送信しました');
+            })
+            .catch((err) => showToast(err instanceof Error ? err.message : '音声送信に失敗しました'))
+            .finally(() => setUploading(false));
+        };
+        reader.onerror = () => {
+          setUploading(false);
+          showToast('音声データの読み込みに失敗しました');
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setRecording(true);
+      showToast('録音中... もう一度押すと送信');
+    } catch {
+      showToast('マイクの使用が許可されませんでした');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (!sessionId) return;
+    const unreadMids = chats.filter((c) => c.unreadCount > 0).map((c) => c.mid);
+    if (unreadMids.length === 0) {
+      showToast('未読のトークはありません');
+      return;
+    }
+    const lastMessageIds: Record<string, string> = {};
+    if (activeChat && messages.length > 0) {
+      const latestId = [...messages].reverse().find((m) => m.id)?.id;
+      if (latestId) lastMessageIds[activeChat.mid] = latestId;
+    }
+    try {
+      await fetch('/api/line/chats/mark-all-read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-line-session': sessionId },
+        body: JSON.stringify({ mids: unreadMids, lastMessageIds }),
+      });
+      setChats((prev) => prev.map((c) => ({ ...c, unreadCount: 0 })));
+      setServerTotalUnread(0);
+      showToast('すべて既読にしました');
+    } catch {
+      showToast('既読処理に失敗しました');
+    }
+  };
+
+  const handleSaveUserId = async () => {
+    if (!sessionId || savingUserId) return;
+    const trimmed = editUserId.trim();
+    if (!trimmed) return;
+    setSavingUserId(true);
+    try {
+      const res = await fetch('/api/line/profile/userid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-line-session': sessionId },
+        body: JSON.stringify({ userid: trimmed }),
+      });
+      const data = (await res.json()) as { userid?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'IDの設定に失敗しました');
+      setProfileDetail((prev) => (prev ? { ...prev, userid: data.userid || trimmed } : prev));
+      setEditUserId('');
+      showToast('LINE IDを設定しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'IDの設定に失敗しました');
+    } finally {
+      setSavingUserId(false);
+    }
+  };
+
+  const handlePinAnnouncement = async (text: string) => {
+    if (!activeChat || !sessionId) return;
+    setRoomAnnouncement(text);
+    updatePrefs({
+      pinnedAnnouncements: { ...prefs.pinnedAnnouncements, [activeChat.mid]: text },
+    });
+    try {
+      await fetch('/api/line/room/announcements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-line-session': sessionId },
+        body: JSON.stringify({ to: activeChat.mid, text }),
+      });
+    } catch {
+      // local pin still saved
+    }
+    showToast('アナウンスに固定しました');
   };
 
   const loadStickers = useCallback(async () => {
@@ -1658,6 +1985,288 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     }
   };
 
+  const openProfileCard = useCallback(
+    async (opts: {
+      mid?: string;
+      isSelf?: boolean;
+      fallbackName?: string;
+      fallbackPictureUrl?: string;
+      isSquareMember?: boolean;
+    }) => {
+      if (!sessionId || !profile) return;
+      const targetMid = opts.mid || profile.mid;
+      const isSelf = Boolean(opts.isSelf || !targetMid || targetMid === profile.mid);
+      setConfirmProfileBlock(false);
+      setProfileModal({
+        mid: targetMid,
+        isSelf,
+        fallbackName: opts.fallbackName || (isSelf ? profile.displayName : undefined),
+        fallbackPictureUrl: opts.fallbackPictureUrl || (isSelf ? profile.pictureUrl : undefined),
+        isSquareMember: opts.isSquareMember,
+      });
+      setProfileDetail({
+        mid: targetMid,
+        displayName: opts.fallbackName || (isSelf ? profile.displayName : targetMid.slice(0, 8)),
+        statusMessage: isSelf ? profile.statusMessage : '',
+        pictureUrl: opts.fallbackPictureUrl || (isSelf ? profile.pictureUrl : ''),
+        isSelf,
+        isSquareMember: opts.isSquareMember,
+      });
+      setLoadingProfile(true);
+      try {
+        const qs = new URLSearchParams();
+        if (!isSelf) qs.set('mid', targetMid);
+        if (opts.fallbackName) qs.set('name', opts.fallbackName);
+        if (opts.fallbackPictureUrl) qs.set('pictureUrl', opts.fallbackPictureUrl);
+        const res = await fetch(`/api/line/profile/detail?${qs.toString()}`, {
+          headers: { 'x-line-session': sessionId },
+        });
+        if (res.status === 401) {
+          clearSession();
+          return;
+        }
+        if (res.ok) {
+          const data = (await res.json()) as {
+            mid: string;
+            displayName: string;
+            statusMessage: string;
+            pictureUrl: string;
+            coverUrl?: string;
+            userid?: string;
+            phone?: string;
+            birthday?: string;
+            isSelf: boolean;
+            isSquareMember?: boolean;
+          };
+          setProfileDetail(data);
+          if (data.isSelf) {
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    displayName: data.displayName || prev.displayName,
+                    statusMessage: data.statusMessage ?? prev.statusMessage,
+                    pictureUrl: data.pictureUrl || prev.pictureUrl,
+                  }
+                : prev,
+            );
+          }
+        }
+      } catch {
+        // keep optimistic preview
+      } finally {
+        setLoadingProfile(false);
+      }
+    },
+    [clearSession, profile, sessionId],
+  );
+
+  const openProfileEdit = useCallback(() => {
+    const baseName = profileDetail?.isSelf ? profileDetail.displayName : profile?.displayName || '';
+    const baseStatus = profileDetail?.isSelf ? profileDetail.statusMessage : profile?.statusMessage || '';
+    setEditDisplayName(baseName);
+    setEditStatusMessage(baseStatus);
+    setProfileEditOpen(true);
+  }, [profile, profileDetail]);
+
+  const handleSaveProfile = useCallback(async () => {
+    if (!sessionId || savingProfile) return;
+    const trimmedName = editDisplayName.trim();
+    if (!trimmedName) {
+      showToast('名前を入力してください');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const res = await fetch('/api/line/profile/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-line-session': sessionId },
+        body: JSON.stringify({
+          displayName: trimmedName,
+          statusMessage: editStatusMessage.trim(),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; profile?: LineProfile; error?: string };
+      if (!res.ok) throw new Error(data.error || '更新に失敗しました。');
+      if (data.profile) {
+        setProfile(data.profile);
+        setProfileDetail((prev) =>
+          prev && prev.isSelf
+            ? {
+                ...prev,
+                displayName: data.profile!.displayName,
+                statusMessage: data.profile!.statusMessage,
+              }
+            : prev,
+        );
+      }
+      setProfileEditOpen(false);
+      showToast('プロフィールを更新しました');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '更新に失敗しました');
+    } finally {
+      setSavingProfile(false);
+    }
+  }, [editDisplayName, editStatusMessage, savingProfile, sessionId, showToast]);
+
+  const openQrTicketModal = useCallback(
+    async (refresh = false) => {
+      if (!sessionId) return;
+      setQrModalOpen(true);
+      setLoadingQr(true);
+      try {
+        const res = await fetch(`/api/line/profile/qr${refresh ? '?refresh=1' : ''}`, {
+          headers: { 'x-line-session': sessionId },
+        });
+        if (res.status === 401) {
+          clearSession();
+          return;
+        }
+        const data = (await res.json()) as { ticketUrl?: string; qrDataUrl?: string; error?: string };
+        if (!res.ok || !data.qrDataUrl) {
+          throw new Error(data.error || 'QRコードを取得できませんでした。');
+        }
+        setQrTicketData({ ticketUrl: data.ticketUrl || '', qrDataUrl: data.qrDataUrl });
+        if (refresh) showToast('QRコードを更新しました');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'QR取得に失敗しました');
+      } finally {
+        setLoadingQr(false);
+      }
+    },
+    [clearSession, sessionId, showToast],
+  );
+
+  const openRoomInfoDrawer = useCallback(async () => {
+    if (!sessionId || !activeChat) return;
+    setRoomInfoOpen(true);
+    setRoomInfoSubView('menu');
+    setConfirmRoomAction(null);
+    setLoadingRoomInfo(true);
+    try {
+      const res = await fetch(`/api/line/room/info?to=${encodeURIComponent(activeChat.mid)}`, {
+        headers: { 'x-line-session': sessionId },
+      });
+      if (res.status === 401) {
+        clearSession();
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as {
+          mid: string;
+          type: 'direct' | 'group' | 'square';
+          memberCount: number;
+          members: Array<{
+            mid: string;
+            displayName: string;
+            pictureUrl: string;
+            statusMessage?: string;
+            isSelf?: boolean;
+            role?: string;
+          }>;
+          inviteUrl: string;
+        };
+        setRoomInfo(data);
+        if (data.memberCount > 0 && activeChat.type !== 'direct') {
+          setActiveChat((prev) =>
+            prev && prev.mid === data.mid ? { ...prev, memberCount: data.memberCount } : prev,
+          );
+        }
+      }
+    } catch {
+      // keep existing info
+    } finally {
+      setLoadingRoomInfo(false);
+    }
+  }, [activeChat, clearSession, sessionId]);
+
+  const handleRoomAction = useCallback(
+    async (targetMid: string, action: 'mute' | 'unmute' | 'block' | 'leave') => {
+      if (!sessionId || !targetMid || roomActionBusy) return;
+      setRoomActionBusy(true);
+      try {
+        const res = await fetch('/api/line/room/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-line-session': sessionId },
+          body: JSON.stringify({ to: targetMid, action }),
+        });
+        const data = (await res.json()) as { ok?: boolean; muted?: boolean; error?: string };
+        if (!res.ok) throw new Error(data.error || '操作に失敗しました。');
+        if (action === 'mute' || action === 'unmute') {
+          setMutedRooms((prev) => {
+            const next = new Set(prev);
+            if (action === 'mute') next.add(targetMid);
+            else next.delete(targetMid);
+            return next;
+          });
+          showToast(action === 'mute' ? '通知をオフにしました' : '通知をオンにしました');
+        } else if (action === 'block') {
+          setConfirmRoomAction(null);
+          setConfirmProfileBlock(false);
+          setRoomInfoOpen(false);
+          setProfileModal(null);
+          showToast('ブロックしました');
+          void loadDirectory();
+        } else if (action === 'leave') {
+          setConfirmRoomAction(null);
+          setRoomInfoOpen(false);
+          setActiveChat(null);
+          setChats((prev) => prev.filter((c) => c.mid !== targetMid));
+          showToast('トークから退会しました');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '操作に失敗しました');
+      } finally {
+        setRoomActionBusy(false);
+      }
+    },
+    [loadDirectory, roomActionBusy, sessionId, showToast],
+  );
+
+  const roomMediaMessages = useMemo(
+    () => messages.filter((m) => (m.kind === 'image' || m.kind === 'video') && (m.mediaUrl || m.downloadUrl)),
+    [messages],
+  );
+
+  const roomFileMessages = useMemo(
+    () => messages.filter((m) => m.kind === 'file' && m.downloadUrl),
+    [messages],
+  );
+
+  const roomLinks = useMemo(() => {
+    const out: Array<{ url: string; senderName: string; createdTime: number }> = [];
+    const seen = new Set<string>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m.text) continue;
+      const matches = m.text.match(URL_MATCH_RE);
+      if (!matches) continue;
+      for (const raw of matches) {
+        const cleaned = raw.replace(/[.,!?:;)]+$/, '');
+        if (!cleaned || !isSafeHttpUrl(cleaned) || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        out.push({
+          url: cleaned,
+          senderName: m.isMyMessage ? profile?.displayName || '自分' : m.senderName || activeChat?.name || 'メンバー',
+          createdTime: m.createdTime,
+        });
+      }
+    }
+    return out;
+  }, [activeChat?.name, messages, profile?.displayName]);
+
+  const handleOpenKeepMemo = useCallback(() => {
+    if (!profile) return;
+    setProfileModal(null);
+    setMainTab('chats');
+    setActiveChat({
+      mid: profile.mid,
+      name: 'Keepメモ',
+      type: 'direct',
+      pictureUrl: profile.pictureUrl,
+    });
+  }, [profile]);
+
   const unreadByType = useMemo(() => {
     let direct = 0;
     let group = 0;
@@ -1684,6 +2293,21 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
     [serverTotalUnread, unreadByType.all],
   );
 
+  // Trigger notification chime / desktop notification when unread increases
+  useEffect(() => {
+    if (!profile) {
+      prevUnreadRef.current = null;
+      return;
+    }
+    if (prevUnreadRef.current !== null && totalUnread > prevUnreadRef.current) {
+      if (prefs.soundEnabled) playChime();
+      if (prefs.desktopNotify) {
+        showDesktopNotification('LINE 新着メッセージ', `未読メッセージが ${totalUnread} 件あります`);
+      }
+    }
+    prevUnreadRef.current = totalUnread;
+  }, [prefs.desktopNotify, prefs.soundEnabled, profile, totalUnread]);
+
   const activeStickerPackage = useMemo(
     () =>
       stickerPackages.find((p) => p.packageId === activeStickerPkgId) ||
@@ -1694,21 +2318,68 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
   const filteredFriends = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return friends;
-    return friends.filter(
-      (f) => f.displayName.toLowerCase().includes(q) || f.statusMessage.toLowerCase().includes(q),
-    );
-  }, [friends, searchQuery]);
+    const list = !q
+      ? friends
+      : friends.filter(
+          (f) =>
+            (prefs.nicknames[f.mid] || f.displayName).toLowerCase().includes(q) ||
+            f.statusMessage.toLowerCase().includes(q),
+        );
+    const favSet = new Set(prefs.favoriteFriends);
+    return [...list].sort((a, b) => Number(favSet.has(b.mid)) - Number(favSet.has(a.mid)));
+  }, [friends, prefs.favoriteFriends, prefs.nicknames, searchQuery]);
 
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const hiddenSet = new Set(prefs.hiddenChats);
+    const pinnedSet = new Set(prefs.pinnedChats);
+    const favSet = new Set(prefs.favoriteFriends);
+    const visible = chats.filter((c) => !hiddenSet.has(c.mid));
     const byType =
-      chatFilter === 'all' ? chats : chats.filter((c) => c.type === chatFilter);
-    if (!q) return byType;
-    return byType.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.lastMessage.toLowerCase().includes(q),
-    );
-  }, [chatFilter, chats, searchQuery]);
+      chatFilter === 'all'
+        ? visible
+        : chatFilter === 'unread'
+          ? visible.filter((c) => c.unreadCount > 0)
+          : chatFilter === 'favorite'
+            ? visible.filter((c) => pinnedSet.has(c.mid) || favSet.has(c.mid))
+            : visible.filter((c) => c.type === chatFilter);
+    const matched = !q
+      ? byType
+      : byType.filter(
+          (c) =>
+            (prefs.nicknames[c.mid] || c.name).toLowerCase().includes(q) ||
+            c.lastMessage.toLowerCase().includes(q),
+        );
+    return [...matched].sort((a, b) => Number(pinnedSet.has(b.mid)) - Number(pinnedSet.has(a.mid)));
+  }, [chatFilter, chats, prefs.favoriteFriends, prefs.hiddenChats, prefs.nicknames, prefs.pinnedChats, searchQuery]);
+
+  // In-chat keyword search matches
+  const inChatMatches = useMemo(() => {
+    const q = inChatSearchQuery.trim().toLowerCase();
+    if (!q) return [] as string[];
+    return messages
+      .filter((m) => !hiddenMsgIds.has(m.id) && (m.text || '').toLowerCase().includes(q))
+      .map((m) => m.id);
+  }, [hiddenMsgIds, inChatSearchQuery, messages]);
+
+  const mentionMatch = useMemo(() => {
+    const m = composerText.match(/@([^\s@]{0,20})$/);
+    if (!m) return null;
+    const kw = m[1].toLowerCase();
+    const pool =
+      roomInfo && roomInfo.mid === activeChat?.mid && roomInfo.members.length > 0
+        ? roomInfo.members.map((x) => ({ mid: x.mid, displayName: x.displayName }))
+        : friends.map((x) => ({ mid: x.mid, displayName: x.displayName }));
+    const hits = pool.filter((u) => u.displayName.toLowerCase().includes(kw)).slice(0, 6);
+    return hits.length > 0 ? { queryLen: m[0].length, hits } : null;
+  }, [activeChat?.mid, composerText, friends, roomInfo]);
+
+  const activeWallpaper = useMemo(
+    () => CHAT_WALLPAPER_PRESETS.find((p) => p.id === prefs.wallpaper) || CHAT_WALLPAPER_PRESETS[0],
+    [prefs.wallpaper],
+  );
+  const msgFontClass =
+    prefs.fontSize === 'sm' ? 'text-[12.5px]' : prefs.fontSize === 'lg' ? 'text-[16px]' : 'text-[14px]';
 
   // Also surface friends not yet present in the talk list when searching or browsing chats
   const missingFriendsForTalkTab = useMemo(() => {
@@ -2062,9 +2733,15 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
           className="hidden w-14 shrink-0 flex-col items-center justify-between bg-[#262D38] py-3 text-[#9CA3AF] md:flex"
         >
           <div className="flex flex-col items-center gap-3">
-            <div title={profile.displayName} className="mb-1">
+            <button
+              type="button"
+              onClick={() => void openProfileCard({ isSelf: true })}
+              title={`${profile.displayName}（プロフィール）`}
+              aria-label="マイプロフィール"
+              className="mb-1 rounded-full transition-transform hover:scale-105 cursor-pointer"
+            >
               <Avatar src={profile.pictureUrl} name={profile.displayName} size={34} />
-            </div>
+            </button>
             <button
               type="button"
               onClick={() => setMainTab('friends')}
@@ -2123,7 +2800,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
         >
           {/* Search input */}
           <div className="flex flex-col gap-2 border-b border-[#F3F4F6] px-3 py-2.5">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1">
               <div className="flex flex-1 items-center gap-2 rounded-lg bg-[#F3F4F6] px-2.5 py-1.5">
                 <Search className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
                 <input
@@ -2136,6 +2813,35 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
               </div>
               <button
                 type="button"
+                onClick={() => setAddFriendOpen(true)}
+                title="友だち追加"
+                aria-label="友だち追加"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+              >
+                <UserPlus className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupSquareOpen(true)}
+                title="グループ・オプチャ作成/検索"
+                aria-label="グループ・オプチャ"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+              >
+                <Users className="h-4 w-4" />
+              </button>
+              {mainTab === 'chats' && (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAllRead()}
+                  title="一括既読"
+                  aria-label="一括既読"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#06C755] cursor-pointer"
+                >
+                  <CheckCheck className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
                 onClick={() => void loadDirectory()}
                 title="更新"
                 aria-label="更新"
@@ -2145,10 +2851,12 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
               </button>
             </div>
             {mainTab === 'chats' && (
-              <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-[#F3F4F6] p-0.5 text-[10.5px] font-semibold">
+              <div className="flex gap-0.5 overflow-x-auto rounded-lg bg-[#F3F4F6] p-0.5 text-[10.5px] font-semibold">
                 {(
                   [
                     { id: 'all', label: 'すべて', unread: totalUnread },
+                    { id: 'unread', label: '未読', unread: unreadByType.all },
+                    { id: 'favorite', label: '★', unread: 0 },
                     { id: 'direct', label: '友だち', unread: unreadByType.direct },
                     { id: 'group', label: 'グループ', unread: unreadByType.group },
                     { id: 'square', label: 'オプチャ', unread: unreadByType.square },
@@ -2158,7 +2866,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                     key={f.id}
                     type="button"
                     onClick={() => setChatFilter(f.id)}
-                    className={`flex items-center justify-center gap-0.5 rounded-md px-0.5 py-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`flex shrink-0 items-center justify-center gap-0.5 rounded-md px-1.5 py-1 transition-colors whitespace-nowrap cursor-pointer ${
                       chatFilter === f.id
                         ? 'bg-white text-[#111827] shadow-xs'
                         : 'text-[#6B7280] hover:text-[#111827]'
@@ -2180,7 +2888,11 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
             {mainTab === 'friends' ? (
               <div>
                 {/* Own profile */}
-                <div className="flex items-center gap-3 border-b border-[#F3F4F6] px-3.5 py-3">
+                <button
+                  type="button"
+                  onClick={() => void openProfileCard({ isSelf: true })}
+                  className="flex w-full items-center gap-3 border-b border-[#F3F4F6] px-3.5 py-3 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer"
+                >
                   <Avatar src={profile.pictureUrl} name={profile.displayName} size={46} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-bold text-[#111827]">
@@ -2190,7 +2902,8 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                       <div className="truncate text-xs text-[#6B7280]">{profile.statusMessage}</div>
                     )}
                   </div>
-                </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                </button>
                 <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold text-[#6B7280]">
                   友だち {filteredFriends.length}
                 </div>
@@ -2200,31 +2913,85 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   </p>
                 ) : (
                   filteredFriends.map((f) => (
-                    <button
+                    <div
                       key={f.mid}
-                      type="button"
-                      onClick={() =>
-                        setActiveChat({
-                          mid: f.mid,
-                          name: f.displayName,
-                          type: 'direct',
-                          pictureUrl: f.pictureUrl,
-                        })
-                      }
-                      className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer ${
+                      className={`flex w-full items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-[#F5F6F8] ${
                         activeChat?.mid === f.mid ? 'bg-[#ECFDF3]' : ''
                       }`}
                     >
-                      <Avatar src={f.pictureUrl} name={f.displayName} size={42} />
-                      <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openProfileCard({
+                            mid: f.mid,
+                            isSelf: false,
+                            fallbackName: f.displayName,
+                            fallbackPictureUrl: f.pictureUrl,
+                          })
+                        }
+                        aria-label={`${f.displayName}のプロフィール`}
+                        className="shrink-0 rounded-full transition-transform hover:scale-105 cursor-pointer"
+                      >
+                        <Avatar src={f.pictureUrl} name={f.displayName} size={42} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveChat({
+                            mid: f.mid,
+                            name: f.displayName,
+                            type: 'direct',
+                            pictureUrl: f.pictureUrl,
+                          })
+                        }
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
                         <div className="truncate text-[13.5px] font-semibold text-[#111827]">
-                          {f.displayName}
+                          {prefs.nicknames[f.mid] || f.displayName}
                         </div>
                         {f.statusMessage && (
                           <div className="truncate text-xs text-[#6B7280]">{f.statusMessage}</div>
                         )}
-                      </div>
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const has = prefs.favoriteFriends.includes(f.mid);
+                          updatePrefs({
+                            favoriteFriends: has
+                              ? prefs.favoriteFriends.filter((id) => id !== f.mid)
+                              : [...prefs.favoriteFriends, f.mid],
+                          });
+                        }}
+                        title="お気に入り"
+                        aria-label="お気に入り切替"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
+                      >
+                        <Star
+                          className={`h-3.5 w-3.5 ${
+                            prefs.favoriteFriends.includes(f.mid)
+                              ? 'fill-[#F59E0B] text-[#F59E0B]'
+                              : 'text-[#9CA3AF]'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openProfileCard({
+                            mid: f.mid,
+                            isSelf: false,
+                            fallbackName: f.displayName,
+                            fallbackPictureUrl: f.pictureUrl,
+                          })
+                        }
+                        title="プロフィールを表示"
+                        aria-label={`${f.displayName}のプロフィールを表示`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#9CA3AF] hover:bg-black/5 hover:text-[#374151] cursor-pointer"
+                      >
+                        <UserIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   ))
                 )}
               </div>
@@ -2234,61 +3001,97 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
               </p>
             ) : (
               <div>
-                {filteredChats.map((c) => (
-                  <button
-                    key={c.mid}
-                    type="button"
-                    onClick={() =>
-                      setActiveChat({
-                        mid: c.mid,
-                        name: c.name,
-                        type: c.type,
-                        memberCount: c.memberCount,
-                        pictureUrl: c.pictureUrl,
-                      })
-                    }
-                    className={`flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-[#F5F6F8] cursor-pointer ${
-                      activeChat?.mid === c.mid ? 'bg-[#ECFDF3]' : ''
-                    }`}
-                  >
-                    <Avatar
-                      src={c.pictureUrl}
-                      name={c.name}
-                      size={44}
-                      isGroup={c.type === 'group' || c.type === 'square'}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1 truncate text-[13.5px] font-semibold text-[#111827]">
-                          <span className="truncate">{c.name}</span>
-                          {c.memberCount && c.memberCount > 0 && (
-                            <span className="shrink-0 text-xs font-normal text-[#6B7280]">
-                              ({c.memberCount})
+                {filteredChats.map((c) => {
+                  const isPinned = prefs.pinnedChats.includes(c.mid);
+                  return (
+                    <div
+                      key={c.mid}
+                      className={`group flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#F5F6F8] ${
+                        activeChat?.mid === c.mid ? 'bg-[#ECFDF3]' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveChat({
+                            mid: c.mid,
+                            name: prefs.nicknames[c.mid] || c.name,
+                            type: c.type,
+                            memberCount: c.memberCount,
+                            pictureUrl: c.pictureUrl,
+                          })
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                      >
+                        <Avatar
+                          src={c.pictureUrl}
+                          name={c.name}
+                          size={44}
+                          isGroup={c.type === 'group' || c.type === 'square'}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1 truncate text-[13.5px] font-semibold text-[#111827]">
+                              {isPinned && <Pin className="h-3 w-3 shrink-0 text-[#06C755]" />}
+                              <span className="truncate">{prefs.nicknames[c.mid] || c.name}</span>
+                              {c.memberCount && c.memberCount > 0 && (
+                                <span className="shrink-0 text-xs font-normal text-[#6B7280]">
+                                  ({c.memberCount})
+                                </span>
+                              )}
+                              {c.type === 'square' && (
+                                <span className="shrink-0 rounded bg-[#E0F2FE] px-1 py-0.5 text-[9px] font-bold leading-none text-[#0369A1]">
+                                  OC
+                                </span>
+                              )}
                             </span>
-                          )}
-                          {c.type === 'square' && (
-                            <span className="shrink-0 rounded bg-[#E0F2FE] px-1 py-0.5 text-[9px] font-bold leading-none text-[#0369A1]">
-                              OC
+                            <span className="shrink-0 text-[10px] text-[#9CA3AF] tabular-nums">
+                              {formatChatListTime(c.lastTime)}
                             </span>
-                          )}
-                        </span>
-                        <span className="shrink-0 text-[10px] text-[#9CA3AF] tabular-nums">
-                          {formatChatListTime(c.lastTime)}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <span className="truncate text-xs text-[#6B7280]">
-                          {c.lastMessage || 'メッセージはありません'}
-                        </span>
-                        {c.unreadCount > 0 && (
-                          <span className="shrink-0 rounded-full bg-[#06C755] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
-                            {c.unreadCount > 99 ? '99+' : c.unreadCount}
-                          </span>
-                        )}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <span className="truncate text-xs text-[#6B7280]">
+                              {c.lastMessage || 'メッセージはありません'}
+                            </span>
+                            {c.unreadCount > 0 && (
+                              <span className="shrink-0 rounded-full bg-[#06C755] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                                {c.unreadCount > 99 ? '99+' : c.unreadCount}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="hidden shrink-0 flex-col gap-0.5 group-hover:flex">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePrefs({
+                              pinnedChats: isPinned
+                                ? prefs.pinnedChats.filter((id) => id !== c.mid)
+                                : [c.mid, ...prefs.pinnedChats],
+                            })
+                          }
+                          title={isPinned ? 'ピン解除' : 'ピン留め'}
+                          className="rounded p-1 text-[#9CA3AF] hover:bg-black/5 hover:text-[#06C755] cursor-pointer"
+                        >
+                          <Pin className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updatePrefs({ hiddenChats: [...prefs.hiddenChats, c.mid] });
+                            if (activeChat?.mid === c.mid) setActiveChat(null);
+                            showToast('トークを非表示にしました');
+                          }}
+                          title="非表示"
+                          className="rounded p-1 text-[#9CA3AF] hover:bg-black/5 hover:text-[#EF4444] cursor-pointer"
+                        >
+                          <EyeOff className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
-                  </button>
-                ))}
+                  );
+                })}
                 {missingFriendsForTalkTab.length > 0 && (
                   <>
                     <div className="border-t border-[#F3F4F6] px-3.5 pt-2.5 pb-1 text-[11px] font-semibold text-[#6B7280]">
@@ -2368,12 +3171,20 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
           </nav>
         </aside>
 
-        {/* Right Active Talk Room (Official LINE Talk Blue-Gray Background) */}
+        {/* Right Active Talk Room (Customizable Wallpaper) */}
         <main
-          className={`flex min-h-0 flex-1 flex-col bg-[#8FAAC7] ${
+          className={`relative flex min-h-0 flex-1 flex-col ${activeWallpaper.bgClass} ${
             activeChat ? 'flex' : 'hidden md:flex'
           }`}
         >
+          {activeChat && prefs.wallpaperImage && (
+            <img
+              src={prefs.wallpaperImage}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"
+            />
+          )}
           {!activeChat ? (
             <div className="flex flex-1 flex-col items-center justify-center bg-[#F5F6F8] text-center text-[#6B7280]">
               <LineLogoMark size={52} />
@@ -2392,40 +3203,172 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   >
                     <ArrowLeft className="h-5 w-5" />
                   </button>
-                  <Avatar
-                    src={activeChat.pictureUrl}
-                    name={activeChat.name}
-                    size={36}
-                    isGroup={activeChat.type === 'group' || activeChat.type === 'square'}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 truncate text-[15px] font-bold leading-tight text-[#111827]">
-                      <span className="truncate">{activeChat.name}</span>
-                      {activeChat.memberCount && activeChat.memberCount > 0 && (
-                        <span className="shrink-0 text-xs font-medium text-[#1F2937]/75">
-                          ({activeChat.memberCount})
-                        </span>
-                      )}
-                      {activeChat.type === 'square' && (
-                        <span className="shrink-0 rounded bg-white/75 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#0369A1]">
-                          オプチャ
-                        </span>
-                      )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeChat.type === 'direct') {
+                        void openProfileCard({
+                          mid: activeChat.mid,
+                          isSelf: activeChat.mid === profile.mid,
+                          fallbackName: activeChat.name,
+                          fallbackPictureUrl: activeChat.pictureUrl,
+                        });
+                      } else {
+                        void openRoomInfoDrawer();
+                      }
+                    }}
+                    className="flex min-w-0 items-center gap-2.5 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-black/5 cursor-pointer"
+                  >
+                    <Avatar
+                      src={activeChat.pictureUrl}
+                      name={activeChat.name}
+                      size={36}
+                      isGroup={activeChat.type === 'group' || activeChat.type === 'square'}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 truncate text-[15px] font-bold leading-tight text-[#111827]">
+                        <span className="truncate">{activeChat.name}</span>
+                        {activeChat.memberCount && activeChat.memberCount > 0 && (
+                          <span className="shrink-0 text-xs font-medium text-[#1F2937]/75">
+                            ({activeChat.memberCount})
+                          </span>
+                        )}
+                        {activeChat.type === 'square' && (
+                          <span className="shrink-0 rounded bg-white/75 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#0369A1]">
+                            オプチャ
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void loadMessages(activeChat.mid, true)}
-                  aria-label="メッセージを更新"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/10 cursor-pointer"
-                >
-                  <RefreshCw className={`h-4 w-4 ${loadingMessages ? 'animate-spin' : ''}`} />
-                </button>
+                <div className="relative z-10 flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setInChatSearchOpen((v) => !v)}
+                    aria-label="トーク内検索"
+                    title="トーク内検索"
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/10 cursor-pointer ${
+                      inChatSearchOpen ? 'bg-black/10' : ''
+                    }`}
+                  >
+                    <Search className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadMessages(activeChat.mid, true)}
+                    aria-label="メッセージを更新"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/10 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${loadingMessages ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openRoomInfoDrawer()}
+                    aria-label="トークメニュー"
+                    title="トークメニュー"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/10 cursor-pointer"
+                  >
+                    <Menu className="h-5 w-5" />
+                  </button>
+                </div>
               </div>
 
+              {/* In-Chat Search Bar */}
+              {inChatSearchOpen && (
+                <div className="relative z-10 flex shrink-0 items-center gap-2 border-b border-black/10 bg-white/95 px-3 py-2 text-xs">
+                  <Search className="h-3.5 w-3.5 text-[#6B7280]" />
+                  <input
+                    autoFocus
+                    value={inChatSearchQuery}
+                    onChange={(e) => {
+                      setInChatSearchQuery(e.target.value);
+                      setInChatMatchIdx(0);
+                    }}
+                    placeholder="メッセージ内を検索..."
+                    className="flex-1 bg-transparent text-[#111827] outline-none"
+                  />
+                  {inChatSearchQuery.trim() && (
+                    <span className="text-[#6B7280] tabular-nums">
+                      {inChatMatches.length > 0 ? `${inChatMatchIdx + 1}/${inChatMatches.length}` : '0件'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={inChatMatches.length === 0}
+                    onClick={() => {
+                      const next = (inChatMatchIdx - 1 + inChatMatches.length) % inChatMatches.length;
+                      setInChatMatchIdx(next);
+                      document.getElementById(`msg-${inChatMatches[next]}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="rounded p-1 hover:bg-[#F3F4F6] disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inChatMatches.length === 0}
+                    onClick={() => {
+                      const next = (inChatMatchIdx + 1) % inChatMatches.length;
+                      setInChatMatchIdx(next);
+                      document.getElementById(`msg-${inChatMatches[next]}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="rounded p-1 hover:bg-[#F3F4F6] disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInChatSearchOpen(false);
+                      setInChatSearchQuery('');
+                    }}
+                    className="rounded p-1 hover:bg-[#F3F4F6] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Pinned Announcement Bar */}
+              {roomAnnouncement && (
+                <div className="relative z-10 flex shrink-0 items-center gap-2 border-b border-black/10 bg-white/90 px-3 py-1.5 text-xs text-[#111827] backdrop-blur-sm">
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-[#06C755]" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{roomAnnouncement}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoomAnnouncement('');
+                      const nextMap = { ...prefs.pinnedAnnouncements };
+                      delete nextMap[activeChat.mid];
+                      updatePrefs({ pinnedAnnouncements: nextMap });
+                    }}
+                    aria-label="アナウンスを閉じる"
+                    className="rounded p-0.5 text-[#6B7280] hover:bg-black/5 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Message Timeline */}
-              <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 space-y-2.5">
+              <div className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3.5 py-4 space-y-2.5">
+                {messages.length >= msgLimit && msgLimit < 100 && (
+                  <div className="flex justify-center pb-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        skipNextAutoScrollRef.current = true;
+                        const next = Math.min(100, msgLimit + 50);
+                        setMsgLimit(next);
+                        void loadMessages(activeChat.mid, true, next);
+                      }}
+                      className="rounded-full bg-white/85 px-3.5 py-1 text-[11px] font-semibold text-[#374151] shadow-xs hover:bg-white cursor-pointer"
+                    >
+                      さらに古いメッセージを読み込む
+                    </button>
+                  </div>
+                )}
                 {chatError && (
                   <div className="mx-auto max-w-md rounded-lg bg-white/90 px-3 py-2 text-center text-xs text-[#DC2626] shadow-sm">
                     {chatError}
@@ -2460,13 +3403,29 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
                       return (
                         <div
+                          id={m.id ? `msg-${m.id}` : undefined}
                           key={m.id || `${m.createdTime}-${m.text}`}
                           className={`group flex items-end gap-1.5 ${
                             m.isMyMessage ? 'justify-end' : 'justify-start'
-                          }`}
+                          } ${inChatMatches.includes(m.id) ? 'rounded-xl bg-[#FEF08A]/45 p-1 -m-1' : ''}`}
                         >
                           {!m.isMyMessage && (
-                            <Avatar src={senderPic} name={senderDisplayName} size={32} />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void openProfileCard({
+                                  mid: m.from || (activeChat.type === 'direct' ? activeChat.mid : ''),
+                                  isSelf: false,
+                                  fallbackName: senderDisplayName,
+                                  fallbackPictureUrl: senderPic,
+                                  isSquareMember: activeChat.type === 'square',
+                                })
+                              }
+                              aria-label={`${senderDisplayName}のプロフィール`}
+                              className="shrink-0 rounded-full transition-transform hover:scale-105 cursor-pointer"
+                            >
+                              <Avatar src={senderPic} name={senderDisplayName} size={32} />
+                            </button>
                           )}
                           {m.isMyMessage && (
                             <div className="flex shrink-0 items-end gap-1">
@@ -2501,9 +3460,21 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                             }`}
                           >
                             {!m.isMyMessage && (activeChat.type === 'group' || activeChat.type === 'square') && (
-                              <span className="mb-0.5 px-1 text-[11px] font-semibold text-[#1F2937]/85">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void openProfileCard({
+                                    mid: m.from,
+                                    isSelf: false,
+                                    fallbackName: senderDisplayName,
+                                    fallbackPictureUrl: senderPic,
+                                    isSquareMember: activeChat.type === 'square',
+                                  })
+                                }
+                                className="mb-0.5 px-1 text-[11px] font-semibold text-[#1F2937]/85 hover:underline cursor-pointer"
+                              >
                                 {senderDisplayName}
-                              </span>
+                              </button>
                             )}
 
                             {/* Reply Quote Preview */}
@@ -2608,7 +3579,7 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                               </div>
                             ) : (
                               <div
-                                className={`whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 text-[14px] leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
+                                className={`whitespace-pre-wrap break-words rounded-[18px] px-3.5 py-2 ${msgFontClass} leading-snug text-[#111827] shadow-[0_1px_1px_rgba(0,0,0,0.08)] ${
                                   m.isMyMessage
                                     ? 'rounded-tr-[4px] bg-[#8DE055]'
                                     : 'rounded-tl-[4px] bg-white'
@@ -2855,10 +3826,44 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 </div>
               )}
 
-              {/* Message Composer with Sticker, Image & File Upload */}
+              {/* @Mention Autocomplete */}
+              {mentionMatch && (
+                <div className="relative z-10 flex shrink-0 gap-1 overflow-x-auto border-t border-[#E5E7EB] bg-white px-3 py-1.5">
+                  {mentionMatch.hits.map((u) => (
+                    <button
+                      key={u.mid}
+                      type="button"
+                      onClick={() => {
+                        setComposerText(
+                          (prev) => `${prev.slice(0, prev.length - mentionMatch.queryLen)}@${u.displayName} `,
+                        );
+                        setPendingMentions((prev) =>
+                          prev.some((x) => x.mid === u.mid) ? prev : [...prev, u],
+                        );
+                        composerInputRef.current?.focus();
+                      }}
+                      className="shrink-0 rounded-full border border-[#D1FAE5] bg-[#ECFDF3] px-2.5 py-1 text-xs font-semibold text-[#047857] hover:bg-[#DCFCE7] cursor-pointer"
+                    >
+                      @{u.displayName}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Emoji Picker */}
+              {emojiOpen && (
+                <div className="relative z-10 shrink-0">
+                  <EmojiPickerPopover
+                    onInsertEmoji={(em) => setComposerText((prev) => `${prev}${em}`)}
+                    onClose={() => setEmojiOpen(false)}
+                  />
+                </div>
+              )}
+
+              {/* Message Composer with Tools, Sticker, Emoji, Voice, Image & File Upload */}
               <form
                 onSubmit={handleSendMessage}
-                className="flex shrink-0 items-end gap-1.5 border-t border-[#E5E7EB] bg-white px-2.5 py-2.5"
+                className="relative z-10 flex shrink-0 items-end gap-1 border-t border-[#E5E7EB] bg-white px-2 py-2.5"
               >
                 <input
                   ref={imageInputRef}
@@ -2875,10 +3880,22 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 />
                 <button
                   type="button"
-                  onClick={() => setStickerOpen((v) => !v)}
+                  onClick={() => setToolsOpen(true)}
+                  title="位置情報・連絡先・投票・あみだくじ"
+                  aria-label="トークツール"
+                  className="flex h-[38px] w-[32px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+                >
+                  <Wrench className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmojiOpen(false);
+                    setStickerOpen((v) => !v);
+                  }}
                   title="スタンプを送信"
                   aria-label="スタンプを送信"
-                  className={`flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  className={`flex h-[38px] w-[32px] shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ${
                     stickerOpen
                       ? 'bg-[#ECFDF3] text-[#06C755]'
                       : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]'
@@ -2888,11 +3905,25 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setStickerOpen(false);
+                    setEmojiOpen((v) => !v);
+                  }}
+                  title="絵文字を挿入"
+                  aria-label="絵文字を挿入"
+                  className={`flex h-[38px] w-[30px] shrink-0 items-center justify-center rounded-full text-sm transition-colors cursor-pointer ${
+                    emojiOpen ? 'bg-[#ECFDF3]' : 'hover:bg-[#F3F4F6]'
+                  }`}
+                >
+                  😀
+                </button>
+                <button
+                  type="button"
                   disabled={uploading}
                   onClick={() => imageInputRef.current?.click()}
                   title="画像・動画を送信"
                   aria-label="画像・動画を送信"
-                  className="flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
+                  className="flex h-[38px] w-[32px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
                 >
                   <ImageIcon className="h-5 w-5" />
                 </button>
@@ -2902,9 +3933,23 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                   onClick={() => fileInputRef.current?.click()}
                   title="ファイルを送信"
                   aria-label="ファイルを送信"
-                  className="flex h-[38px] w-[34px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
+                  className="flex h-[38px] w-[32px] shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-50 cursor-pointer"
                 >
                   <Paperclip className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleToggleVoiceRecord()}
+                  title={recording ? '録音を停止して送信' : '音声メッセージ録音'}
+                  aria-label={recording ? '録音停止' : '音声メッセージ録音'}
+                  className={`flex h-[38px] w-[32px] shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    recording
+                      ? 'bg-[#FEE2E2] text-[#DC2626]'
+                      : 'text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]'
+                  }`}
+                >
+                  {recording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                 </button>
                 <textarea
                   ref={composerInputRef}
@@ -2922,9 +3967,9 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                       ? 'リプライを入力'
                       : pendingAttachment
                         ? '送信ボタンで添付を送信...'
-                        : 'メッセージを入力'
+                        : 'メッセージを入力（@でメンション）'
                   }
-                  className="max-h-28 min-h-[38px] flex-1 resize-none rounded-2xl bg-[#F3F4F6] px-4 py-2 text-[14px] text-[#111827] placeholder-[#9CA3AF] outline-none focus:ring-2 focus:ring-[#06C755]/25"
+                  className="max-h-28 min-h-[38px] flex-1 resize-none rounded-2xl bg-[#F3F4F6] px-3.5 py-2 text-[14px] text-[#111827] placeholder-[#9CA3AF] outline-none focus:ring-2 focus:ring-[#06C755]/25"
                 />
                 <button
                   type="submit"
@@ -2946,78 +3991,22 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
 
       {/* Session Export / Settings Modal */}
       {settingsOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setSettingsOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <KeyRound className="h-5 w-5 text-[#06C755]" />
-                <h2 className="text-base font-bold text-[#111827]">セッション情報</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label="閉じる"
-                className="rounded-lg p-1 text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">
-              このJSONをコピーすると「セッション復元」から再ログインできます。パスワードと同等の機密情報のため第三者に共有しないでください。
-            </p>
-            {sessionAccessToken && (
-              <div className="mt-3">
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#374151]">アクセストークン</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyToken()}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#06C755] hover:underline cursor-pointer"
-                  >
-                    {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copiedToken ? 'コピーしました' : 'トークンのみコピー'}
-                  </button>
-                </div>
-                <input
-                  readOnly
-                  type="text"
-                  value={sessionAccessToken}
-                  className="h-9 w-full rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 font-mono text-[11px] text-[#111827]"
-                />
-              </div>
-            )}
-            <textarea
-              readOnly
-              rows={5}
-              value={sessionExportJson}
-              className="mt-3 w-full rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] p-2.5 font-mono text-[11px] text-[#111827]"
-            />
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                ログアウト
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyExport()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#06C755] px-4 text-xs font-bold text-white hover:bg-[#05B34C] cursor-pointer"
-              >
-                {copiedExport ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copiedExport ? 'コピーしました' : 'セッションJSONをコピー'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <LineSettingsModal
+          sessionId={sessionId}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          sessionAccessToken={sessionAccessToken}
+          sessionExportJson={sessionExportJson}
+          copiedToken={copiedToken}
+          copiedExport={copiedExport}
+          onCopyToken={() => void handleCopyToken()}
+          onCopyExport={() => void handleCopyExport()}
+          onLogout={() => void handleLogout()}
+          chats={chats}
+          messages={messages}
+          onClose={() => setSettingsOpen(false)}
+          showToast={showToast}
+        />
       )}
       {/* Image Lightbox Modal */}
       {lightboxMedia && (
@@ -3126,7 +4115,10 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleStartReply(actionMenuMsg)}
+                  onClick={() => {
+                    setThreadParent(actionMenuMsg);
+                    setActionMenuMsg(null);
+                  }}
                   className="flex flex-col items-center justify-center gap-1.5 py-3.5 text-[11px] hover:bg-white/10 cursor-pointer"
                 >
                   <MessagesSquare className="h-5 w-5" />
@@ -3338,9 +4330,1008 @@ export default function LineApp({ activeApp, onSwitchApp }: LineAppProps) {
         </div>
       )}
 
+      {/* Room Info Drawer (IMG_0155 OpenChat / IMG_0156 Talk & Group) */}
+      {roomInfoOpen && activeChat && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/50"
+          onClick={() => setRoomInfoOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-sm flex-col bg-white text-[#111827] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex h-13 shrink-0 items-center gap-2 border-b border-[#F3F4F6] px-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (roomInfoSubView !== 'menu') {
+                    setRoomInfoSubView('menu');
+                  } else {
+                    setRoomInfoOpen(false);
+                  }
+                }}
+                aria-label="戻る"
+                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <div className="min-w-0 flex-1 truncate text-[16px] font-bold">
+                {roomInfoSubView === 'menu'
+                  ? `${activeChat.name}${
+                      activeChat.type !== 'direct' && (roomInfo?.memberCount || activeChat.memberCount)
+                        ? `(${roomInfo?.memberCount || activeChat.memberCount})`
+                        : ''
+                    }`
+                  : roomInfoSubView === 'members'
+                    ? 'メンバー'
+                    : roomInfoSubView === 'media'
+                      ? '写真・動画'
+                      : roomInfoSubView === 'links'
+                        ? 'リンク'
+                        : roomInfoSubView === 'files'
+                          ? 'ファイル'
+                          : 'ノート'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setRoomInfoOpen(false)}
+                aria-label="閉じる"
+                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {roomInfoSubView === 'menu' ? (
+                <div>
+                  {/* Top action icons row */}
+                  <div
+                    className={`grid gap-2 px-4 py-5 border-b border-[#F3F4F6] ${
+                      activeChat.type === 'direct' ? 'grid-cols-3' : 'grid-cols-4'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={roomActionBusy}
+                      onClick={() =>
+                        void handleRoomAction(
+                          activeChat.mid,
+                          mutedRooms.has(activeChat.mid) ? 'unmute' : 'mute',
+                        )
+                      }
+                      className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 cursor-pointer"
+                    >
+                      {mutedRooms.has(activeChat.mid) ? (
+                        <Bell className="h-6 w-6 stroke-[1.6]" />
+                      ) : (
+                        <BellOff className="h-6 w-6 stroke-[1.6]" />
+                      )}
+                      <span>{mutedRooms.has(activeChat.mid) ? '通知オン' : '通知オフ'}</span>
+                    </button>
+
+                    {activeChat.type !== 'direct' && (
+                      <button
+                        type="button"
+                        onClick={() => setRoomInfoSubView('members')}
+                        className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 cursor-pointer"
+                      >
+                        <Users className="h-6 w-6 stroke-[1.6]" />
+                        <span>メンバー</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (roomInfo?.inviteUrl) {
+                          void navigator.clipboard.writeText(roomInfo.inviteUrl).then(
+                            () => showToast('招待リンクをコピーしました'),
+                            () => showToast('招待リンクのコピーに失敗しました'),
+                          );
+                        } else if (activeChat.type === 'direct') {
+                          void openQrTicketModal(false);
+                        } else {
+                          showToast('招待リンクは取得できませんでした');
+                        }
+                      }}
+                      className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 cursor-pointer"
+                    >
+                      <UserPlus className="h-6 w-6 stroke-[1.6]" />
+                      <span>招待</span>
+                    </button>
+
+                    {activeChat.type === 'direct' ? (
+                      <button
+                        type="button"
+                        disabled={activeChat.mid === profile.mid}
+                        onClick={() => setConfirmRoomAction('block')}
+                        className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Ban className="h-6 w-6 stroke-[1.6]" />
+                        <span>ブロック</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRoomAction('leave')}
+                        className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 cursor-pointer"
+                      >
+                        <LogOut className="h-6 w-6 stroke-[1.6]" />
+                        <span>退会</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Inline confirm for block / leave */}
+                  {confirmRoomAction && (
+                    <div className="mx-4 my-3 rounded-xl bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+                      <div className="font-bold">
+                        {confirmRoomAction === 'block'
+                          ? `${activeChat.name} をブロックしますか？`
+                          : `${activeChat.name} から退会しますか？`}
+                      </div>
+                      <div className="mt-2.5 flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRoomAction(null)}
+                          className="rounded-lg bg-white px-3 py-1 font-semibold text-[#374151] cursor-pointer"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={roomActionBusy}
+                          onClick={() => void handleRoomAction(activeChat.mid, confirmRoomAction)}
+                          className="rounded-lg bg-[#DC2626] px-3 py-1 font-bold text-white disabled:opacity-60 cursor-pointer"
+                        >
+                          {confirmRoomAction === 'block' ? 'ブロック' : '退会する'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Displaying profile row for 1:1 / Group (IMG_0156) */}
+                  {activeChat.type !== 'square' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomInfoOpen(false);
+                        void openProfileCard({ isSelf: true });
+                      }}
+                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                    >
+                      <UserIcon className="h-5 w-5 shrink-0 text-[#374151]" />
+                      <span className="flex-1 text-[14px] font-medium">表示中のプロフィール</span>
+                      <div className="flex items-center gap-2">
+                        <Avatar src={profile.pictureUrl} name={profile.displayName} size={24} />
+                        <span className="max-w-[90px] truncate text-xs text-[#6B7280]">
+                          {profile.displayName}
+                        </span>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                    </button>
+                  )}
+
+                  {/* Photos & Videos row with preview */}
+                  <button
+                    type="button"
+                    onClick={() => setRoomInfoSubView('media')}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <ImageIcon className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">写真・動画</span>
+                    {roomMediaMessages.length > 0 && (
+                      <span className="text-xs text-[#9CA3AF] tabular-nums">
+                        {roomMediaMessages.length}
+                      </span>
+                    )}
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+                  {roomMediaMessages.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-[#9CA3AF]">
+                      写真や動画はありません
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-4 gap-1 px-4 pb-3">
+                      {roomMediaMessages.slice(0, 4).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setLightboxMedia({
+                              url: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl! : m.mediaUrl!,
+                              downloadUrl: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl : undefined,
+                              name: m.fileName || 'メディア',
+                            })
+                          }
+                          className="aspect-square overflow-hidden rounded-md bg-[#F3F4F6] cursor-pointer"
+                        >
+                          <img
+                            src={m.mediaUrl || m.downloadUrl}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Album row for 1:1 / Group (IMG_0156) */}
+                  {activeChat.type !== 'square' && (
+                    <>
+                      <div className="h-px bg-[#F3F4F6]" />
+                      <button
+                        type="button"
+                        onClick={() => setRoomExtrasMode('albums')}
+                        className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                      >
+                        <ImageIcon className="h-5 w-5 shrink-0 text-[#374151]" />
+                        <span className="flex-1 text-[14px] font-medium">アルバム</span>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                      </button>
+                      <div className="px-4 pb-4 text-center text-xs text-[#9CA3AF]">
+                        大切な写真はアルバムを作成してシェアしよう。
+                      </div>
+                    </>
+                  )}
+
+                  <div className="h-px bg-[#F3F4F6]" />
+
+                  <button
+                    type="button"
+                    onClick={() => setRoomExtrasMode('notes')}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <FileText className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">ノート</span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setRoomExtrasMode('events')}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <Calendar className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">イベント</span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+
+                  {activeChat.type === 'group' && (
+                    <button
+                      type="button"
+                      onClick={() => setRoomExtrasMode('group_admin')}
+                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                    >
+                      <Users className="h-5 w-5 shrink-0 text-[#374151]" />
+                      <span className="flex-1 text-[14px] font-medium">グループ管理（名前変更・招待・削除）</span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setRoomInfoSubView('links')}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <Link2 className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">リンク</span>
+                    {roomLinks.length > 0 && (
+                      <span className="text-xs text-[#9CA3AF] tabular-nums">{roomLinks.length}</span>
+                    )}
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setRoomInfoSubView('files')}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <FolderOpen className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">ファイル</span>
+                    {roomFileMessages.length > 0 && (
+                      <span className="text-xs text-[#9CA3AF] tabular-nums">
+                        {roomFileMessages.length}
+                      </span>
+                    )}
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+
+                  {activeChat.type === 'square' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomInfoOpen(false);
+                        setMainTab('chats');
+                        setChatFilter('square');
+                        setActiveChat(null);
+                      }}
+                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                    >
+                      <List className="h-5 w-5 shrink-0 text-[#374151]" />
+                      <span className="flex-1 text-[14px] font-medium">トーク一覧</span>
+                      {unreadByType.square > 0 && (
+                        <span className="text-xs font-bold text-[#6B7280] tabular-nums">
+                          {unreadByType.square > 99 ? '99+' : unreadByType.square}
+                        </span>
+                      )}
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoomInfoOpen(false);
+                      void handleOpenSettings();
+                    }}
+                    className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                  >
+                    <Settings className="h-5 w-5 shrink-0 text-[#374151]" />
+                    <span className="flex-1 text-[14px] font-medium">設定</span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                  </button>
+                </div>
+              ) : roomInfoSubView === 'members' ? (
+                <div className="divide-y divide-[#F3F4F6]">
+                  {loadingRoomInfo ? (
+                    <div className="flex justify-center py-10">
+                      <Loader2 className="h-5 w-5 animate-spin text-[#06C755]" />
+                    </div>
+                  ) : !roomInfo || roomInfo.members.length === 0 ? (
+                    <p className="px-4 py-10 text-center text-xs text-[#9CA3AF]">
+                      メンバー情報を取得できませんでした
+                    </p>
+                  ) : (
+                    roomInfo.members.map((mem) => (
+                      <button
+                        key={mem.mid}
+                        type="button"
+                        onClick={() =>
+                          void openProfileCard({
+                            mid: mem.mid,
+                            isSelf: Boolean(mem.isSelf && activeChat.type !== 'square'),
+                            fallbackName: mem.displayName,
+                            fallbackPictureUrl: mem.pictureUrl,
+                            isSquareMember: activeChat.type === 'square',
+                          })
+                        }
+                        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[#F9FAFB] cursor-pointer"
+                      >
+                        <Avatar src={mem.pictureUrl} name={mem.displayName} size={40} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold">{mem.displayName}</span>
+                            {mem.role && (
+                              <span className="rounded bg-[#E0F2FE] px-1.5 py-0.5 text-[10px] font-bold text-[#0369A1]">
+                                {mem.role}
+                              </span>
+                            )}
+                            {mem.isSelf && (
+                              <span className="rounded bg-[#ECFDF3] px-1.5 py-0.5 text-[10px] font-bold text-[#06C755]">
+                                自分
+                              </span>
+                            )}
+                          </div>
+                          {mem.statusMessage && (
+                            <div className="truncate text-xs text-[#6B7280]">{mem.statusMessage}</div>
+                          )}
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : roomInfoSubView === 'media' ? (
+                roomMediaMessages.length === 0 ? (
+                  <p className="px-4 py-12 text-center text-xs text-[#9CA3AF]">
+                    写真や動画はありません
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1 p-2">
+                    {roomMediaMessages.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          setLightboxMedia({
+                            url: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl! : m.mediaUrl!,
+                            downloadUrl: isSafeMediaUrl(m.downloadUrl) ? m.downloadUrl : undefined,
+                            name: m.fileName || 'メディア',
+                          })
+                        }
+                        className="aspect-square overflow-hidden rounded bg-[#F3F4F6] cursor-pointer"
+                      >
+                        <img
+                          src={m.mediaUrl || m.downloadUrl}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : roomInfoSubView === 'links' ? (
+                roomLinks.length === 0 ? (
+                  <p className="px-4 py-12 text-center text-xs text-[#9CA3AF]">
+                    共有されたリンクはありません
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#F3F4F6]">
+                    {roomLinks.map((lk) => (
+                      <a
+                        key={lk.url}
+                        href={lk.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block px-4 py-3 hover:bg-[#F9FAFB]"
+                      >
+                        <div className="break-all text-xs font-medium text-[#2563EB] underline">
+                          {lk.url}
+                        </div>
+                        <div className="mt-1 text-[10px] text-[#9CA3AF]">
+                          {lk.senderName} ・ {formatMessageTime(lk.createdTime)}
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                )
+              ) : roomInfoSubView === 'files' ? (
+                roomFileMessages.length === 0 ? (
+                  <p className="px-4 py-12 text-center text-xs text-[#9CA3AF]">
+                    共有されたファイルはありません
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#F3F4F6]">
+                    {roomFileMessages.map((f) => (
+                      <a
+                        key={f.id}
+                        href={f.downloadUrl}
+                        download={f.fileName || 'file'}
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-[#F9FAFB]"
+                      >
+                        <FileText className="h-5 w-5 shrink-0 text-[#6B7280]" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium">{f.fileName || 'ファイル'}</div>
+                          <div className="text-[11px] text-[#9CA3AF]">
+                            {formatFileSize(f.fileSize)} ・ {formatMessageTime(f.createdTime)}
+                          </div>
+                        </div>
+                        <Download className="h-4 w-4 shrink-0 text-[#6B7280]" />
+                      </a>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="p-4 text-center">
+                  <p className="text-xs text-[#6B7280]">
+                    このトークのノートをKeepメモで確認できます
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoomInfoOpen(false);
+                      handleOpenKeepMemo();
+                    }}
+                    className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[#06C755] px-4 py-2 text-xs font-bold text-white hover:bg-[#05B34C] cursor-pointer"
+                  >
+                    <Bookmark className="h-4 w-4" />
+                    Keepメモを開く
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* My Profile Card (IMG_0157) & Other User Profile Card */}
+      {profileModal && profileDetail && (
+        <div
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-black/75 sm:p-4"
+          onClick={() => setProfileModal(null)}
+        >
+          <div
+            className="relative flex h-full w-full flex-col overflow-hidden bg-[#1F2937] text-white sm:h-[620px] sm:max-w-[380px] sm:rounded-2xl sm:shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Cover background */}
+            {profileDetail.coverUrl ? (
+              <img
+                src={profileDetail.coverUrl}
+                alt=""
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-80"
+              />
+            ) : (
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#334155] via-[#1F2937] to-[#111827]" />
+            )}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-black/30 to-black/80" />
+
+            {/* Top bar */}
+            <div className="relative z-10 flex items-center justify-between px-4 py-4">
+              <button
+                type="button"
+                onClick={() => setProfileModal(null)}
+                aria-label="閉じる"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-white hover:bg-black/45 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              {profileDetail.isSelf && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openQrTicketModal(false)}
+                    title="QRコード"
+                    aria-label="QRコード"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-white hover:bg-black/45 cursor-pointer"
+                  >
+                    <QrCode className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openProfileEdit}
+                    title="プロフィール編集"
+                    aria-label="プロフィール編集"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-black/25 text-white hover:bg-black/45 cursor-pointer"
+                  >
+                    <Settings className="h-5 w-5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Center profile identity */}
+            <div className="relative z-10 mt-auto flex flex-col items-center px-6 pb-8 text-center">
+              <div className="rounded-full ring-2 ring-white/40 shadow-xl">
+                <Avatar src={profileDetail.pictureUrl} name={profileDetail.displayName} size={96} />
+              </div>
+              <div className="mt-4 flex items-center gap-2 text-2xl font-bold tracking-tight">
+                <span>{profileDetail.displayName}</span>
+                {loadingProfile && <Loader2 className="h-4 w-4 animate-spin text-white/70" />}
+              </div>
+              {profileDetail.birthday && (
+                <div className="mt-1 text-xs font-medium text-white/85">
+                  🎂 {profileDetail.birthday}
+                </div>
+              )}
+              {profileDetail.isSquareMember && (
+                <span className="mt-1.5 rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-semibold">
+                  オープンチャットメンバー
+                </span>
+              )}
+              {profileDetail.statusMessage ? (
+                <p className="mt-2 max-w-[280px] text-sm text-white/90 whitespace-pre-wrap">
+                  {profileDetail.statusMessage}
+                </p>
+              ) : profileDetail.isSelf ? (
+                <button
+                  type="button"
+                  onClick={openProfileEdit}
+                  className="mt-2 text-xs text-white/70 underline hover:text-white cursor-pointer"
+                >
+                  ステータスメッセージを設定
+                </button>
+              ) : null}
+
+              {/* Confirm block banner for other users */}
+              {confirmProfileBlock && !profileDetail.isSelf && (
+                <div className="mt-4 w-full rounded-xl bg-black/65 p-3 text-xs backdrop-blur">
+                  <div className="font-bold">
+                    {profileDetail.displayName} をブロックしますか？
+                  </div>
+                  <div className="mt-2 flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmProfileBlock(false)}
+                      className="rounded-lg bg-white/20 px-3 py-1 font-semibold hover:bg-white/30 cursor-pointer"
+                    >
+                      キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      disabled={roomActionBusy}
+                      onClick={() => void handleRoomAction(profileDetail.mid, 'block')}
+                      className="rounded-lg bg-[#DC2626] px-3 py-1 font-bold hover:bg-[#B91C1C] cursor-pointer"
+                    >
+                      ブロック
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom action buttons */}
+              <div className="mt-8 grid w-full max-w-[280px] grid-cols-2 gap-4">
+                {profileDetail.isSelf ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={openProfileEdit}
+                      className="flex flex-col items-center gap-1.5 text-xs font-medium text-white hover:opacity-80 cursor-pointer"
+                    >
+                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15">
+                        <UserIcon className="h-5 w-5" />
+                      </div>
+                      <span>プロフィール編集</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenKeepMemo}
+                      className="flex flex-col items-center gap-1.5 text-xs font-medium text-white hover:opacity-80 cursor-pointer"
+                    >
+                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15">
+                        <Bookmark className="h-5 w-5" />
+                      </div>
+                      <span>Keepメモ</span>
+                    </button>
+                  </>
+                ) : profileDetail.isSquareMember || !profileDetail.mid.startsWith('u') ? (
+                  <button
+                    type="button"
+                    onClick={() => setProfileModal(null)}
+                    className="col-span-2 flex flex-col items-center gap-1.5 text-xs font-medium text-white hover:opacity-80 cursor-pointer"
+                  >
+                    <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15">
+                      <X className="h-5 w-5" />
+                    </div>
+                    <span>閉じる</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileModal(null);
+                        setRoomInfoOpen(false);
+                        setMainTab('chats');
+                        setActiveChat({
+                          mid: profileDetail.mid,
+                          name: profileDetail.displayName,
+                          type: 'direct',
+                          pictureUrl: profileDetail.pictureUrl,
+                        });
+                      }}
+                      className="flex flex-col items-center gap-1.5 text-xs font-medium text-white hover:opacity-80 cursor-pointer"
+                    >
+                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#06C755]">
+                        <MessageCircle className="h-5 w-5" />
+                      </div>
+                      <span>トーク</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmProfileBlock(true)}
+                      className="flex flex-col items-center gap-1.5 text-xs font-medium text-white hover:opacity-80 cursor-pointer"
+                    >
+                      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15">
+                        <Ban className="h-5 w-5" />
+                      </div>
+                      <span>ブロック</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Profile Edit Screen (IMG_0158) */}
+      {profileEditOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 sm:p-4"
+          onClick={() => setProfileEditOpen(false)}
+        >
+          <div
+            className="flex h-full w-full flex-col overflow-hidden bg-white text-[#111827] sm:h-auto sm:max-h-[90vh] sm:max-w-md sm:rounded-2xl sm:shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex h-13 shrink-0 items-center justify-between border-b border-[#F3F4F6] px-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProfileEditOpen(false)}
+                  aria-label="戻る"
+                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#F3F4F6] cursor-pointer"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </button>
+                <span className="text-[16px] font-bold">プロフィール</span>
+              </div>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => void handleSaveProfile()}
+                className="flex items-center gap-1.5 rounded-lg bg-[#06C755] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#05B34C] disabled:opacity-60 cursor-pointer"
+              >
+                {savingProfile && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                保存
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-5">
+              {/* Banner preview */}
+              <div className="relative h-32 w-full overflow-hidden rounded-xl bg-[#1F2937]">
+                {profileDetail?.coverUrl && (
+                  <img
+                    src={profileDetail.coverUrl}
+                    alt=""
+                    className="h-full w-full object-cover opacity-80"
+                  />
+                )}
+                <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                  <div className="relative rounded-full ring-2 ring-white/70">
+                    <Avatar src={profile.pictureUrl} name={editDisplayName || profile.displayName} size={68} />
+                    <span className="absolute -right-1 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#111827] shadow">
+                      <Camera className="h-3.5 w-3.5" />
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Editable Name */}
+              <div className="border-b border-[#F3F4F6] pb-3">
+                <label className="text-[11px] font-semibold text-[#6B7280]">名前</label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={editDisplayName}
+                  onChange={(e) => setEditDisplayName(e.target.value)}
+                  className="mt-1 w-full bg-transparent text-[15px] font-semibold text-[#111827] outline-none"
+                />
+              </div>
+
+              {/* Editable Status message */}
+              <div className="border-b border-[#F3F4F6] pb-3">
+                <label className="text-[11px] font-semibold text-[#6B7280]">ステータスメッセージ</label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editStatusMessage}
+                  onChange={(e) => setEditStatusMessage(e.target.value)}
+                  placeholder="ステータスメッセージを入力"
+                  className="mt-1 w-full resize-none bg-transparent text-[14px] text-[#111827] placeholder-[#9CA3AF] outline-none"
+                />
+              </div>
+
+              {/* Read-only Phone */}
+              <div className="border-b border-[#F3F4F6] pb-3">
+                <div className="text-[11px] font-semibold text-[#6B7280]">電話番号</div>
+                <div className="mt-1 text-[14px] text-[#9CA3AF]">
+                  {profileDetail?.phone || '登録済み'}
+                </div>
+              </div>
+
+              {/* LINE ID */}
+              <div className="border-b border-[#F3F4F6] pb-3">
+                <div className="text-[11px] font-semibold text-[#6B7280]">ID</div>
+                {profileDetail?.userid ? (
+                  <div className="mt-1 text-[14px] text-[#111827]">{profileDetail.userid}</div>
+                ) : (
+                  <div className="mt-1.5 flex gap-2">
+                    <input
+                      value={editUserId}
+                      onChange={(e) => setEditUserId(e.target.value)}
+                      placeholder="4〜20文字の英数字・.・_・-"
+                      className="h-9 flex-1 rounded-lg border border-[#D1D5DB] px-2.5 text-xs outline-none focus:border-[#06C755]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingUserId || !editUserId.trim()}
+                      onClick={() => void handleSaveUserId()}
+                      className="h-9 rounded-lg bg-[#06C755] px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      設定
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* QR Code Row */}
+              <button
+                type="button"
+                onClick={() => void openQrTicketModal(false)}
+                className="flex w-full items-center justify-between border-b border-[#F3F4F6] pb-3 text-left hover:opacity-75 cursor-pointer"
+              >
+                <span className="text-[14px] font-medium text-[#111827]">QRコード</span>
+                <ChevronRight className="h-4 w-4 text-[#9CA3AF]" />
+              </button>
+
+              {/* Birthday Row */}
+              {profileDetail?.birthday && (
+                <div className="flex items-center justify-between pb-2">
+                  <span className="text-[14px] font-medium text-[#111827]">誕生日</span>
+                  <span className="text-[13px] text-[#6B7280]">{profileDetail.birthday}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Friend-Add QR Modal (IMG_0159) */}
+      {qrModalOpen && (
+        <div
+          className="fixed inset-0 z-[65] flex items-end justify-center bg-black/65 sm:items-center sm:p-4"
+          onClick={() => setQrModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-t-3xl bg-white p-6 text-center text-[#111827] shadow-2xl sm:rounded-3xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                aria-label="閉じる"
+                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mx-auto mt-1 flex h-[220px] w-[220px] items-center justify-center rounded-xl border border-[#111827]/15 bg-white p-2">
+              {loadingQr && !qrTicketData ? (
+                <Loader2 className="h-7 w-7 animate-spin text-[#06C755]" />
+              ) : qrTicketData?.qrDataUrl ? (
+                <img
+                  src={qrTicketData.qrDataUrl}
+                  alt="友だち追加QRコード"
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <span className="text-xs text-[#9CA3AF]">取得できませんでした</span>
+              )}
+            </div>
+
+            <p className="mt-4 text-xs leading-relaxed text-[#6B7280]">
+              QRコードやリンクを使って、友だち追加しましょう。
+            </p>
+
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={!qrTicketData?.ticketUrl}
+                onClick={() => {
+                  if (!qrTicketData?.ticketUrl) return;
+                  void navigator.clipboard.writeText(qrTicketData.ticketUrl).then(
+                    () => showToast('リンクをコピーしました'),
+                    () => showToast('コピーに失敗しました'),
+                  );
+                }}
+                className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 disabled:opacity-40 cursor-pointer"
+              >
+                <Link2 className="h-5 w-5" />
+                <span>リンクをコピー</span>
+              </button>
+              <button
+                type="button"
+                disabled={!qrTicketData?.ticketUrl}
+                onClick={() => {
+                  if (!qrTicketData?.ticketUrl) return;
+                  if (navigator.share) {
+                    void navigator.share({ url: qrTicketData.ticketUrl }).catch(() => {});
+                  } else {
+                    void navigator.clipboard.writeText(qrTicketData.ticketUrl).then(
+                      () => showToast('リンクをコピーしました'),
+                      () => {},
+                    );
+                  }
+                }}
+                className="flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 disabled:opacity-40 cursor-pointer"
+              >
+                <Share2 className="h-5 w-5" />
+                <span>シェア</span>
+              </button>
+              <a
+                href={qrTicketData?.qrDataUrl || '#'}
+                download="line-qr.png"
+                onClick={(e) => {
+                  if (!qrTicketData?.qrDataUrl) e.preventDefault();
+                }}
+                className={`flex flex-col items-center gap-1.5 text-[11px] font-medium text-[#111827] hover:opacity-70 ${
+                  !qrTicketData?.qrDataUrl ? 'pointer-events-none opacity-40' : ''
+                }`}
+              >
+                <Download className="h-5 w-5" />
+                <span>保存</span>
+              </a>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingQr}
+              onClick={() => void openQrTicketModal(true)}
+              className="mt-5 inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] px-4 py-1.5 text-xs font-semibold text-[#111827] hover:bg-[#F9FAFB] disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingQr ? 'animate-spin' : ''}`} />
+              更新
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Add Friend Modal */}
+      {addFriendOpen && (
+        <AddFriendModal
+          sessionId={sessionId}
+          onClose={() => setAddFriendOpen(false)}
+          onAdded={() => void loadDirectory()}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Group / OpenChat Modal */}
+      {groupSquareOpen && (
+        <GroupOrSquareModal
+          sessionId={sessionId}
+          friends={friends}
+          myDisplayName={profile.displayName}
+          onClose={() => setGroupSquareOpen(false)}
+          onCreated={(mid, name, type) => {
+            void loadDirectory();
+            if (mid && name && type) {
+              setActiveChat({ mid, name, type, pictureUrl: '' });
+            }
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Talk Tools Modal */}
+      {toolsOpen && activeChat && (
+        <TalkToolsModal
+          sessionId={sessionId}
+          activeChatMid={activeChat.mid}
+          friends={friends}
+          onSendText={async (txt) => {
+            await sendDirectText(txt);
+          }}
+          onMessageSent={(msg: ExtraMessage) => setMessages((prev) => [...prev, msg as LineMessage])}
+          onClose={() => setToolsOpen(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Thread Reply Side Panel */}
+      {threadParent && activeChat && (
+        <ThreadPanel
+          parent={threadParent}
+          messages={messages}
+          onSendReply={async (txt, relId) => {
+            await sendDirectText(txt, relId);
+          }}
+          onClose={() => setThreadParent(null)}
+        />
+      )}
+
+      {/* Room Extras Panel (Albums / Notes / Events / Group Admin) */}
+      {roomExtrasMode && activeChat && (
+        <RoomExtrasPanel
+          mode={roomExtrasMode}
+          sessionId={sessionId}
+          roomMid={activeChat.mid}
+          roomName={activeChat.name}
+          roomType={activeChat.type}
+          members={roomInfo?.members || []}
+          friends={friends}
+          onClose={() => setRoomExtrasMode(null)}
+          onRenamed={(newName) => {
+            setActiveChat((prev) => (prev ? { ...prev, name: newName } : prev));
+            setChats((prev) => prev.map((c) => (c.mid === activeChat.mid ? { ...c, name: newName } : c)));
+          }}
+          onRefreshMembers={() => void openRoomInfoDrawer()}
+          onPinAnnouncement={(txt) => void handlePinAnnouncement(txt)}
+          showToast={showToast}
+        />
+      )}
+
       {/* Toast Feedback */}
       {toastText && (
-        <div className="pointer-events-none fixed bottom-20 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[#111827]/90 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-[80] -translate-x-1/2 rounded-full bg-[#111827]/90 px-4 py-2 text-xs font-semibold text-white shadow-lg">
           {toastText}
         </div>
       )}

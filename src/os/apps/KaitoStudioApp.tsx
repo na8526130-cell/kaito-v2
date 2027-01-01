@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { OsAppIcon } from '../AppIcons';
-import { listDrafts, publishStoreApp, saveDraft } from '../api';
+import { deleteDraft, listDrafts, publishStoreApp, saveDraft } from '../api';
 import type { OsDraft } from '../types';
 
 interface KaitoStudioAppProps {
@@ -399,7 +399,10 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
   const [showLogs, setShowLogs] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
-  const [fileMenuId, setFileMenuId] = useState<string | null>(null);
+  const [fileMenu, setFileMenu] = useState<{ id: string; top: number; left: number } | null>(null);
+  const [confirmDeleteFileId, setConfirmDeleteFileId] = useState<string | null>(null);
+  const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
+  const [deletingDraft, setDeletingDraft] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
@@ -479,10 +482,15 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
   useEffect(() => {
     const onDocClick = () => {
       setShowAddMenu(false);
-      setFileMenuId(null);
+      setFileMenu(null);
     };
+    const onScrollOrResize = () => setFileMenu(null);
     window.addEventListener('click', onDocClick);
-    return () => window.removeEventListener('click', onDocClick);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('click', onDocClick);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
   }, []);
 
   const updateActiveContent = (nextContent: string) => {
@@ -512,7 +520,7 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
   };
 
   const startRename = (file: StudioFile) => {
-    setFileMenuId(null);
+    setFileMenu(null);
     setRenamingId(file.id);
     setRenameValue(file.name);
   };
@@ -527,12 +535,23 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
     setDirty(true);
   };
 
-  const handleDeleteFile = (fileId: string) => {
-    setFileMenuId(null);
+  const requestDeleteFile = (fileId: string) => {
+    setFileMenu(null);
     if (files.length <= 1) {
       setErr('最低1つのファイルが必要です。');
       return;
     }
+    setConfirmDeleteFileId(fileId);
+  };
+
+  const handleDeleteFile = (fileId: string) => {
+    setFileMenu(null);
+    setConfirmDeleteFileId(null);
+    if (files.length <= 1) {
+      setErr('最低1つのファイルが必要です。');
+      return;
+    }
+    const target = files.find((f) => f.id === fileId);
     const nextFiles = files.filter((f) => f.id !== fileId);
     setFiles(nextFiles);
     if (activeFileId === fileId) {
@@ -543,6 +562,26 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
       setEntryHtmlId(nextHtml?.id || '');
     }
     setDirty(true);
+    setErr('');
+    if (target) setMsg(`「${target.name}」を削除しました。`);
+  };
+
+  const handleDeleteDraft = async (targetDraftId: string) => {
+    if (isGuest || !token || deletingDraft) return;
+    setDeletingDraft(true);
+    setErr('');
+    try {
+      const target = drafts.find((d) => d.id === targetDraftId);
+      await deleteDraft(token, targetDraftId);
+      setDrafts((prev) => prev.filter((d) => d.id !== targetDraftId));
+      if (draftId === targetDraftId) setDraftId('');
+      setConfirmDeleteDraftId(null);
+      setMsg(`保存済みプロジェクト「${target?.name || ''}」を削除しました。`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '削除に失敗しました。');
+    } finally {
+      setDeletingDraft(false);
+    }
   };
 
   const runPreview = (nextFiles = files) => {
@@ -1006,29 +1045,59 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
                 <span className="text-xs text-[#6B7280]">なし</span>
               ) : (
                 drafts.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => {
-                      const restored = splitCombinedCodeToFiles(d.code);
-                      setDraftId(d.id);
-                      setName(d.name);
-                      setDescription(d.description);
-                      setCategory(d.category);
-                      setVersion(d.version);
-                      setIcon(d.icon || '⚡');
-                      setFiles(restored);
-                      setActiveFileId(restored[0].id);
-                      setEntryHtmlId(restored.find((f) => f.type === 'html')?.id || '');
-                      setIsAdult(d.isAdult);
-                      setShowDrafts(false);
-                      setDirty(false);
-                      runPreview(restored);
-                    }}
-                    className="rounded-md border border-white/12 bg-[#0B0D12] px-2.5 py-1 text-xs text-white hover:border-[#3B82F6] cursor-pointer"
-                  >
-                    {d.name}
-                  </button>
+                  <div key={d.id} className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const restored = splitCombinedCodeToFiles(d.code);
+                        setDraftId(d.id);
+                        setName(d.name);
+                        setDescription(d.description);
+                        setCategory(d.category);
+                        setVersion(d.version);
+                        setIcon(d.icon || '⚡');
+                        setFiles(restored);
+                        setActiveFileId(restored[0].id);
+                        setEntryHtmlId(restored.find((f) => f.type === 'html')?.id || '');
+                        setIsAdult(d.isAdult);
+                        setShowDrafts(false);
+                        setDirty(false);
+                        runPreview(restored);
+                      }}
+                      className="rounded-md border border-white/12 bg-[#0B0D12] px-2.5 py-1 text-xs text-white hover:border-[#3B82F6] cursor-pointer"
+                    >
+                      {d.name}
+                    </button>
+                    {confirmDeleteDraftId === d.id ? (
+                      <div className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/15 px-1.5 py-0.5 text-[10px]">
+                        <button
+                          type="button"
+                          disabled={deletingDraft}
+                          onClick={() => void handleDeleteDraft(d.id)}
+                          className="font-semibold text-red-200 hover:text-white cursor-pointer"
+                        >
+                          削除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteDraftId(null)}
+                          className="text-[#9CA3AF] hover:text-white cursor-pointer"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDraftId(d.id)}
+                        aria-label={`${d.name} を削除`}
+                        title={`${d.name} を削除`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/10 text-[#9CA3AF] hover:border-red-500/50 hover:text-red-300 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 ))
               )}
             </div>
@@ -1089,14 +1158,17 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
               )}
             </div>
 
-            <div className="flex lg:flex-col overflow-x-auto lg:overflow-y-auto p-1.5 gap-0.5">
+            <div
+              className="flex lg:flex-col overflow-x-auto lg:overflow-y-auto p-1.5 gap-0.5"
+              onScroll={() => setFileMenu(null)}
+            >
               {files.map((file) => {
                 const isActive = activeFile?.id === file.id;
                 const isRenaming = renamingId === file.id;
                 return (
                   <div
                     key={file.id}
-                    className={`group relative flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-xs transition-colors ${
+                    className={`group relative flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
                       isActive
                         ? 'bg-[#2563EB]/20 text-white font-medium'
                         : 'text-[#D1D5DB] hover:bg-white/[0.06]'
@@ -1133,42 +1205,40 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
                           <FileTypeIcon type={file.type} />
                           <span className="truncate font-mono text-[11.5px]">{file.name}</span>
                         </button>
+                        {files.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestDeleteFile(file.id);
+                            }}
+                            aria-label={`${file.name} を削除`}
+                            title="ファイルを削除"
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#9CA3AF] hover:bg-red-500/20 hover:text-red-300 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setFileMenuId((cur) => (cur === file.id ? null : file.id));
+                            if (fileMenu?.id === file.id) {
+                              setFileMenu(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuWidth = 148;
+                            const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+                            const top = Math.min(rect.bottom + 4, window.innerHeight - 96);
+                            setFileMenu({ id: file.id, top, left });
                           }}
                           aria-label={`${file.name} のメニュー`}
-                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#9CA3AF] opacity-70 lg:opacity-0 lg:group-hover:opacity-100 hover:bg-white/10 hover:text-white cursor-pointer"
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#9CA3AF] hover:bg-white/10 hover:text-white cursor-pointer"
                         >
                           <MoreVertical className="h-3.5 w-3.5" />
                         </button>
                       </>
-                    )}
-
-                    {fileMenuId === file.id && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute right-1 top-8 z-30 w-36 overflow-hidden rounded-lg border border-white/15 bg-[#19202E] py-1 shadow-2xl"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => startRename(file)}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#E5E7EB] hover:bg-white/10 cursor-pointer"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          名前を変更
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFile(file.id)}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-red-300 hover:bg-red-500/20 cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          削除
-                        </button>
-                      </div>
                     )}
                   </div>
                 );
@@ -1190,9 +1260,23 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
                 {activeFile?.type === 'script' ? 'JavaScript / GAS' : activeFile?.type}
               </span>
             </div>
-            <span className="shrink-0 text-[10px] text-[#6B7280] tabular-nums">
-              {lineCount}行 · {(activeFile?.content || '').length}文字
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {activeFile && files.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => requestDeleteFile(activeFile.id)}
+                  title="このファイルを削除"
+                  aria-label="このファイルを削除"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[#9CA3AF] hover:bg-red-500/20 hover:text-red-300 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  削除
+                </button>
+              )}
+              <span className="shrink-0 text-[10px] text-[#6B7280] tabular-nums">
+                {lineCount}行 · {(activeFile?.content || '').length}文字
+              </span>
+            </div>
           </div>
 
           {/* Code Editor with Synchronized Line Number Gutter */}
@@ -1299,6 +1383,75 @@ export default function KaitoStudioApp({ token, isGuest = false, onRequireLogin,
           </div>
         )}
       </div>
+
+      {/* Unclipped Fixed File Action Menu */}
+      {fileMenu && (() => {
+        const target = files.find((f) => f.id === fileMenu.id);
+        if (!target) return null;
+        return (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: fileMenu.top, left: fileMenu.left }}
+            className="fixed z-50 w-[148px] overflow-hidden rounded-lg border border-white/15 bg-[#19202E] py-1 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => startRename(target)}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[#E5E7EB] hover:bg-white/10 cursor-pointer"
+            >
+              <Pencil className="h-3 w-3" />
+              名前を変更
+            </button>
+            <button
+              type="button"
+              disabled={files.length <= 1}
+              onClick={() => requestDeleteFile(target.id)}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-red-300 hover:bg-red-500/20 disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" />
+              削除
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Delete File Confirmation Modal */}
+      {confirmDeleteFileId && (() => {
+        const target = files.find((f) => f.id === confirmDeleteFileId);
+        if (!target) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+            onClick={() => setConfirmDeleteFileId(null)}
+          >
+            <div
+              className="w-full max-w-xs rounded-xl border border-white/15 bg-[#151A24] p-4 text-[#E5E7EB] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-sm font-bold text-white">ファイルを削除しますか？</h3>
+              <p className="mt-1.5 break-all text-xs text-[#9CA3AF]">
+                <span className="font-mono text-[#E5E7EB]">{target.name}</span> をプロジェクトから削除します。
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteFileId(null)}
+                  className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-[#D1D5DB] hover:bg-white/10 cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteFile(target.id)}
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
+                >
+                  削除する
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

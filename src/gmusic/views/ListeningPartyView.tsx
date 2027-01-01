@@ -69,6 +69,7 @@ export const ListeningPartyView: React.FC = () => {
   const [jamQuery, setJamQuery] = useState('');
   const [jamResults, setJamResults] = useState<Track[]>([]);
   const [jamSearching, setJamSearching] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState('');
 
   const loadRooms = () => {
     setLoading(true);
@@ -228,6 +229,7 @@ export const ListeningPartyView: React.FC = () => {
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRoomName.trim()) return;
+    setCreateRoomError('');
     try {
       const host = currentUser ? currentUser.username : 'DJ_Kaito';
       const res = await api.createPartyRoom({
@@ -240,11 +242,12 @@ export const ListeningPartyView: React.FC = () => {
       setCreateModalOpen(false);
       setNewRoomName('');
       setNewRoomDesc('');
+      setCreateRoomError('');
       if (res.room) {
         handleJoinRoom(res.room);
       }
     } catch (err: any) {
-      alert(err.message || 'ルーム作成に失敗しました');
+      setCreateRoomError(err?.message || 'ルーム作成に失敗しました');
     }
   };
 
@@ -687,10 +690,19 @@ export const ListeningPartyView: React.FC = () => {
                 </select>
               </div>
 
+              {createRoomError && (
+                <p className="text-xs text-red-400 bg-red-950/40 border border-red-900/50 rounded-xl px-3 py-2">
+                  {createRoomError}
+                </p>
+              )}
+
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setCreateModalOpen(false)}
+                  onClick={() => {
+                    setCreateRoomError('');
+                    setCreateModalOpen(false);
+                  }}
                   className="px-4 py-2 rounded-xl text-xs text-neutral-400 hover:text-white hover:bg-neutral-800"
                 >
                   キャンセル

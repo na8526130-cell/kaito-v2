@@ -16,6 +16,7 @@ export default function AuthScreen({ onAuthenticated, onGuestEnter, initialStats
   const [userId, setUserId] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -35,7 +36,7 @@ export default function AuthScreen({ onAuthenticated, onGuestEnter, initialStats
         const res = await loginUser(userId.trim(), password);
         onAuthenticated(res.token, res.user, res.totalUsers);
       } else {
-        const res = await registerUser(userId.trim(), username.trim(), password);
+        const res = await registerUser(userId.trim(), username.trim(), password, inviteCode.trim());
         onAuthenticated(res.token, res.user, res.totalUsers);
       }
     } catch (err) {
@@ -107,6 +108,12 @@ export default function AuthScreen({ onAuthenticated, onGuestEnter, initialStats
           </button>
         </div>
 
+        {stats?.maintenanceMode && (
+          <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            {stats.maintenanceMessage || '現在メンテナンス中です。'}
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
             <label htmlFor="os-user-id" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
@@ -167,6 +174,23 @@ export default function AuthScreen({ onAuthenticated, onGuestEnter, initialStats
               </button>
             </div>
           </div>
+
+          {tab === 'register' && stats?.inviteOnly && (
+            <div>
+              <label htmlFor="os-invite-code" className="mb-1.5 block text-xs font-medium text-[#D4D4D8]">
+                招待コード（必須）
+              </label>
+              <input
+                id="os-invite-code"
+                type="text"
+                required
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                placeholder="KAITO-XXXXXXXX"
+                className="h-11 w-full rounded-lg border border-white/12 bg-[#09090B] px-3.5 font-mono text-sm text-white placeholder-[#52525B] outline-none transition-colors focus:border-[#DC2626]"
+              />
+            </div>
+          )}
 
           {error && (
             <div className="rounded-lg border border-[#DC2626]/40 bg-[#DC2626]/10 px-3 py-2 text-xs text-[#FCA5A5]">

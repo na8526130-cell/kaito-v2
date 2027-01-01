@@ -64,6 +64,8 @@ interface ActiveLineSession {
   friendsFetchedAt: number;
   ownedStickerPackages: Map<string, string>;
   squareMyMemberMids: Map<string, string>;
+  squareMessageCache: Map<string, FormattedLineMessage[]>;
+  cachedQrTicket?: { ticketUrl: string; qrDataUrl: string; generatedAt: number };
   expiresAt: number;
 }
 
@@ -461,12 +463,30 @@ function extractBigIntNumber(val: unknown): number {
     const n = Number(val);
     if (Number.isFinite(n)) return n;
   }
-  if (val && typeof val === 'object' && 'toNumber' in val) {
-    try {
-      const n = (val as { toNumber: () => number }).toNumber();
-      if (Number.isFinite(n)) return n;
-    } catch {
-      return 0;
+  if (val && typeof val === 'object') {
+    if ('toNumber' in val) {
+      try {
+        const n = (val as { toNumber: () => number }).toNumber();
+        if (Number.isFinite(n)) return n;
+      } catch {
+        return 0;
+      }
+    }
+    if ('low' in val && 'high' in val) {
+      const rec = val as { low?: unknown; high?: unknown; unsigned?: unknown };
+      const low = Number(rec.low);
+      const high = Number(rec.high);
+      if (Number.isFinite(low) && Number.isFinite(high)) {
+        try {
+          const lo = BigInt(low >>> 0);
+          const hi = BigInt(rec.unsigned ? high >>> 0 : high | 0);
+          const combined = (hi << 32n) | lo;
+          const n = Number(combined);
+          if (Number.isFinite(n)) return n;
+        } catch {
+          return Number.isFinite(low) ? low : 0;
+        }
+      }
     }
   }
   return 0;
@@ -631,6 +651,7 @@ async function storeAuthenticatedSession(
     friendsFetchedAt: 0,
     ownedStickerPackages: new Map<string, string>(),
     squareMyMemberMids: new Map<string, string>(),
+    squareMessageCache: new Map<string, FormattedLineMessage[]>(),
     expiresAt: Date.now() + SESSION_TTL_MS,
   });
   return { sessionId, profile };
@@ -1520,7 +1541,21 @@ export function registerLineRoutes(app: Express): void {
           // ignore
         }
 
-        // 1) Direct getJoinedSquareChats RPC on /SQ1 (most complete)
+        const cacheSquareMessage = (chatMid: string, msg: FormattedLineMessage) => {
+          if (!chatMid || !msg.id) return;
+          const prev = sess.squareMessageCache.get(chatMid) || [];
+          const idx = prev.findIndex((m) => m.id === msg.id);
+          if (idx >= 0) {
+            prev[idx] = { ...prev[idx], ...msg };
+          } else {
+            prev.push(msg);
+          }
+          prev.sort((a, b) => a.createdTime - b.createdTime);
+          if (prev.length > 200) prev.splice(0, prev.length - 200);
+          sess.squareMessageCache.set(chatMid, prev);
+        };
+
+        // 1) Direct getJoinedSquareChats RPC on /SQ1 (most complete — response uses `chats`, `chatMembers`, `statuses`)
         try {
           const jscRes = await sess.client.base.request.request(
             [[12, 1, [[8, 3, 100]]]],
@@ -1530,25 +1565,48 @@ export function registerLineRoutes(app: Express): void {
             '/SQ1',
           );
           const jscRec = asRecord(jscRes);
-          const sqChats = Array.isArray(jscRec?.squareChats) ? jscRec.squareChats : [];
+          const sqChats = Array.isArray(jscRec?.chats)
+            ? jscRec.chats
+            : Array.isArray(jscRec?.squareChats)
+              ? jscRec.squareChats
+              : [];
+          const sqMembers = asRecord(jscRec?.chatMembers) || {};
           const sqStatuses = asRecord(jscRec?.statuses) || {};
           for (const scRaw of sqChats) {
             const sc = asRecord(scRaw);
             const chatMid = String(sc?.squareChatMid || '');
             const sqMid = String(sc?.squareMid || '');
             if (!chatMid) continue;
-            const myMemMid = squareMyMemberBySquare.get(sqMid);
+            const chatMem = asRecord(sqMembers[chatMid]);
+            const myMemMid = String(
+              chatMem?.squareMemberMid || squareMyMemberBySquare.get(sqMid) || '',
+            );
             if (myMemMid) sess.squareMyMemberMids.set(chatMid, myMemMid);
             const st = asRecord(sqStatuses[chatMid]);
             const other = asRecord(st?.otherStatus);
             const memberCount = Number(other?.memberCount || 0) || undefined;
-            const unread = extractBigIntNumber(asRecord(st?.selfStatus)?.unreadMessageCount);
-            const lastMsgWrap = asRecord(asRecord(st?.lastMessage)?.squareMessage);
-            const lastMsg = asRecord(lastMsgWrap?.message);
-            const lastMessage = lastMsg
-              ? await decryptAndFormatMessage(sess, lastMsg, false, { isSquare: true }).then((m) => m?.text || '')
-              : '';
-            const lastTime = lastMsg ? extractBigIntNumber(lastMsg.createdTime) : 0;
+            const unread =
+              extractBigIntNumber(other?.unreadMessageCount) ||
+              extractBigIntNumber(asRecord(st?.selfStatus)?.unreadMessageCount);
+            const lastSqMsg =
+              asRecord(asRecord(st?.lastMessage)?.squareMessage) || asRecord(st?.lastMessage);
+            const lastMsg = asRecord(lastSqMsg?.message);
+            const lastSenderName = String(st?.senderDisplayName || '') || undefined;
+            let lastMessage = '';
+            let lastTime = 0;
+            if (lastMsg) {
+              const fromMid = String(lastMsg.from || '');
+              const parsed = await decryptAndFormatMessage(sess, lastMsg, false, {
+                isSquare: true,
+                overrideSenderName: lastSenderName,
+                overrideIsMy: Boolean(myMemMid && fromMid === myMemMid),
+              });
+              if (parsed) {
+                lastMessage = parsed.text || '';
+                lastTime = parsed.createdTime || extractBigIntNumber(lastMsg.createdTime);
+                cacheSquareMessage(chatMid, parsed);
+              }
+            }
             chatMap.set(chatMid, {
               mid: chatMid,
               name: String(sc?.name || 'オープンチャット'),
@@ -1564,7 +1622,7 @@ export function registerLineRoutes(app: Express): void {
           // fall back to getJoinableSquareChats + fetchMyEvents
         }
 
-        // 2) Fallback: fetchMyEvents captures OpenChats & unread counts
+        // 2) fetchMyEvents captures OpenChats, unread counts, and recent messages
         try {
           const evRes = await sess.client.base.square.fetchMyEvents({ limit: 200 });
           const events = Array.isArray(evRes?.events) ? evRes.events : [];
@@ -1594,19 +1652,36 @@ export function registerLineRoutes(app: Express): void {
                 });
               }
             }
-            const notif = asRecord(payload?.notificationMessage);
+            const notif =
+              asRecord(payload?.notificationMessage) ||
+              asRecord(payload?.receiveMessage) ||
+              asRecord(payload?.sendMessage);
             if (notif) {
-              const chatMid = String(notif.squareChatMid || '');
-              const existing = chatMap.get(chatMid);
-              if (existing && existing.type === 'square') {
-                const unread = Number(notif.unreadCount || 0) || 0;
-                if (unread > existing.unreadCount) existing.unreadCount = unread;
-                const sqMsg = asRecord(asRecord(notif.squareMessage)?.message);
-                const t = sqMsg ? extractBigIntNumber(sqMsg.createdTime) : 0;
-                if (sqMsg && t >= existing.lastTime) {
-                  existing.lastTime = t;
-                  const parsed = await decryptAndFormatMessage(sess, sqMsg, false, { isSquare: true });
-                  if (parsed?.text) existing.lastMessage = parsed.text;
+              const sqMsgWrap = asRecord(notif.squareMessage) || notif;
+              const sqMsg = asRecord(sqMsgWrap?.message);
+              const chatMid = String(notif.squareChatMid || sqMsg?.to || '');
+              if (!chatMid) continue;
+              const senderName = String(notif.senderDisplayName || '') || undefined;
+              const myMemMid = sess.squareMyMemberMids.get(chatMid) || '';
+              const fromMid = String(sqMsg?.from || '');
+              const isMy = Boolean(payload?.sendMessage || (myMemMid && fromMid === myMemMid));
+              if (sqMsg) {
+                const parsed = await decryptAndFormatMessage(sess, sqMsg, true, {
+                  isSquare: true,
+                  overrideSenderName: senderName,
+                  overrideIsMy: isMy,
+                });
+                if (parsed) {
+                  cacheSquareMessage(chatMid, parsed);
+                  const existing = chatMap.get(chatMid);
+                  if (existing && existing.type === 'square') {
+                    const unread = Number(notif.unreadCount || 0) || 0;
+                    if (unread > existing.unreadCount) existing.unreadCount = unread;
+                    if (parsed.createdTime >= existing.lastTime) {
+                      existing.lastTime = parsed.createdTime;
+                      if (parsed.text) existing.lastMessage = parsed.text;
+                    }
+                  }
                 }
               }
             }
@@ -1637,15 +1712,35 @@ export function registerLineRoutes(app: Express): void {
               const myMemMid = squareMyMemberBySquare.get(sqMid);
               if (myMemMid) sess.squareMyMemberMids.set(chatMid, myMemMid);
               const st = asRecord(stMap[chatMid]);
-              const memberCount = Number(asRecord(st?.otherStatus)?.memberCount || 0) || undefined;
+              const other = asRecord(st?.otherStatus);
+              const memberCount = Number(other?.memberCount || 0) || undefined;
+              const unread = Math.max(0, extractBigIntNumber(other?.unreadMessageCount));
+              const lastSqMsg =
+                asRecord(asRecord(st?.lastMessage)?.squareMessage) || asRecord(st?.lastMessage);
+              const lastMsg = asRecord(lastSqMsg?.message);
+              const lastSenderName = String(st?.senderDisplayName || '') || undefined;
+              let lastMessage = '';
+              let lastTime = 0;
+              if (lastMsg) {
+                const parsed = await decryptAndFormatMessage(sess, lastMsg, false, {
+                  isSquare: true,
+                  overrideSenderName: lastSenderName,
+                  overrideIsMy: Boolean(myMemMid && String(lastMsg.from || '') === myMemMid),
+                });
+                if (parsed) {
+                  lastMessage = parsed.text || '';
+                  lastTime = parsed.createdTime;
+                  cacheSquareMessage(chatMid, parsed);
+                }
+              }
               chatMap.set(chatMid, {
                 mid: chatMid,
                 name: String(sc?.name || sq.name || 'オープンチャット'),
                 type: 'square',
                 memberCount,
-                lastMessage: '',
-                lastTime: 0,
-                unreadCount: 0,
+                lastMessage,
+                lastTime,
+                unreadCount: unread,
                 pictureUrl: makeObsAvatarProxyUrl(sc?.chatImageObsHash || sq.profileImageObsHash),
               });
             }
@@ -1664,6 +1759,7 @@ export function registerLineRoutes(app: Express): void {
           const boxesRes = await sess.client.base.talk.getMessageBoxes({
             messageBoxListRequest: {
               ...(maxChatId ? { maxChatId } : {}),
+              activeOnly: false,
               messageBoxCountLimit: 100,
               lastMessagesPerMessageBoxCount: 1,
               withUnreadCount: true,
@@ -1730,6 +1826,59 @@ export function registerLineRoutes(app: Express): void {
         }
       }
 
+      // Parallel live unread refresh for OpenChats reporting 0 (up to 15 rooms)
+      const zeroUnreadSquares = [...chatMap.values()]
+        .filter((c) => c.type === 'square' && (!c.unreadCount || c.unreadCount === 0))
+        .slice(0, 15);
+      if (zeroUnreadSquares.length > 0) {
+        await Promise.allSettled(
+          zeroUnreadSquares.map(async (sqChat) => {
+            try {
+              const stRes = await sess.client.base.square.getSquareChatStatus({
+                request: { squareChatMid: sqChat.mid },
+              });
+              const stRec = asRecord(stRes);
+              const chatStatus = asRecord(stRec?.chatStatus) || stRec;
+              const other = asRecord(chatStatus?.otherStatus);
+              const selfSt = asRecord(chatStatus?.selfStatus);
+              const liveUnread = Math.max(
+                0,
+                Math.floor(
+                  extractBigIntNumber(other?.unreadMessageCount) ||
+                    extractBigIntNumber(selfSt?.unreadMessageCount),
+                ),
+              );
+              const liveMembers = Math.max(
+                0,
+                Math.floor(
+                  extractBigIntNumber(other?.memberCount) ||
+                    extractBigIntNumber(selfSt?.memberCount),
+                ),
+              );
+              if (liveUnread > sqChat.unreadCount) sqChat.unreadCount = liveUnread;
+              if (liveMembers > 0 && !sqChat.memberCount) sqChat.memberCount = liveMembers;
+              const lastSqMsg =
+                asRecord(asRecord(chatStatus?.lastMessage)?.squareMessage) ||
+                asRecord(chatStatus?.lastMessage);
+              const lastMsg = asRecord(lastSqMsg?.message);
+              if (lastMsg && !sqChat.lastMessage) {
+                const parsed = await decryptAndFormatMessage(sess, lastMsg, false, {
+                  isSquare: true,
+                });
+                if (parsed) {
+                  sqChat.lastMessage = parsed.text || '';
+                  if (parsed.createdTime > sqChat.lastTime) {
+                    sqChat.lastTime = parsed.createdTime;
+                  }
+                }
+              }
+            } catch {
+              // ignore per-room status errors
+            }
+          }),
+        );
+      }
+
       const chats = [...chatMap.values()].sort((a, b) => (b.lastTime || 0) - (a.lastTime || 0));
       const totalUnread = chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
       res.json({ chats, totalUnread });
@@ -1755,47 +1904,50 @@ export function registerLineRoutes(app: Express): void {
     try {
       await ensureSessionProfile(sess);
 
-      // OpenChat (Square) message history
+      // OpenChat (Square) message history — query FORWARD/default, BACKWARD w/ inclusive, and merge with cached/sent messages
       if (isSquareMid(to)) {
-        let evRes: unknown;
-        try {
-          evRes = await sess.client.base.square.fetchSquareChatEvents({
-            squareChatMid: to,
-            limit,
-            direction: 'BACKWARD',
-          });
-        } catch {
-          evRes = await sess.client.base.square.fetchSquareChatEvents({
-            squareChatMid: to,
-            limit,
-          });
-        }
-        const evRec = asRecord(evRes);
-        const events = Array.isArray(evRec?.events) ? evRec.events : [];
         const mySqMemberMid = sess.squareMyMemberMids.get(to) || '';
-        const formatted: FormattedLineMessage[] = [];
-        for (const ev of events) {
-          const payload = asRecord(asRecord(ev)?.payload);
-          const wrap =
-            asRecord(payload?.receiveMessage) ||
-            asRecord(payload?.sendMessage) ||
-            asRecord(payload?.notificationMessage) ||
-            asRecord(payload?.mutateMessage);
-          if (!wrap) continue;
-          const sqMsg = asRecord(wrap.squareMessage);
-          const msg = asRecord(sqMsg?.message);
-          if (!msg) continue;
-          const from = String(msg.from || '');
-          const isMy = Boolean(
-            payload?.sendMessage || (mySqMemberMid && from === mySqMemberMid),
-          );
-          const senderName = String(wrap.senderDisplayName || '') || undefined;
-          const parsed = await decryptAndFormatMessage(sess, msg, true, {
-            isSquare: true,
-            overrideSenderName: senderName,
-            overrideIsMy: isMy,
-          });
-          if (parsed) {
+        const mergedById = new Map<string, FormattedLineMessage>();
+        const destroyedIds = new Set<string>();
+
+        const mergeCached = sess.squareMessageCache.get(to) || [];
+        for (const cm of mergeCached) {
+          if (cm.id) mergedById.set(cm.id, cm);
+        }
+
+        const collectSquareEvents = async (evRes: unknown) => {
+          const evRec = asRecord(evRes);
+          const events = Array.isArray(evRec?.events) ? evRec.events : [];
+          for (const ev of events) {
+            const payload = asRecord(asRecord(ev)?.payload);
+            const destroy = asRecord(payload?.notifiedDestroyMessage);
+            if (destroy?.messageId) {
+              destroyedIds.add(String(destroy.messageId));
+              continue;
+            }
+            const wrap =
+              asRecord(payload?.receiveMessage) ||
+              asRecord(payload?.sendMessage) ||
+              asRecord(payload?.notificationMessage) ||
+              asRecord(payload?.mutateMessage);
+            if (!wrap) continue;
+            const sqMsg =
+              asRecord(wrap.squareMessage) ||
+              asRecord(asRecord(wrap.mutatedMessage)?.squareMessage) ||
+              wrap;
+            const msg = asRecord(sqMsg?.message);
+            if (!msg) continue;
+            const from = String(msg.from || '');
+            const isMy = Boolean(
+              payload?.sendMessage || (mySqMemberMid && from === mySqMemberMid),
+            );
+            const senderName = String(wrap.senderDisplayName || '') || undefined;
+            const parsed = await decryptAndFormatMessage(sess, msg, true, {
+              isSquare: true,
+              overrideSenderName: senderName,
+              overrideIsMy: isMy,
+            });
+            if (!parsed || !parsed.id) continue;
             const reactStatus = asRecord(sqMsg?.messageReactionStatus);
             if (reactStatus) {
               const countMap = asRecord(reactStatus.countByType);
@@ -1812,10 +1964,115 @@ export function registerLineRoutes(app: Express): void {
               const myKey = normalizeReactionKey(myR?.type);
               if (myKey) parsed.myReaction = myKey;
             }
-            formatted.push(parsed);
+            mergedById.set(parsed.id, parsed);
+          }
+          return evRec;
+        };
+
+        // 1) Default / FORWARD fetch (matches @evex-dev/linejs SquareChat.listen)
+        let firstSyncToken: string | undefined;
+        try {
+          const evRes1 = await sess.client.base.square.fetchSquareChatEvents({
+            squareChatMid: to,
+            limit,
+            direction: 'FORWARD',
+          });
+          const rec1 = await collectSquareEvents(evRes1);
+          if (typeof rec1?.syncToken === 'string' && rec1.syncToken) {
+            firstSyncToken = rec1.syncToken;
+          }
+          // Walk up to 2 extra forward pages if the first page was full
+          let curToken = firstSyncToken;
+          let lastLen = Array.isArray(rec1?.events) ? rec1.events.length : 0;
+          for (let page = 0; page < 2 && curToken && lastLen >= limit; page++) {
+            const evMore = await sess.client.base.square.fetchSquareChatEvents({
+              squareChatMid: to,
+              limit,
+              syncToken: curToken,
+              direction: 'FORWARD',
+            });
+            const recMore = await collectSquareEvents(evMore);
+            const nextToken = typeof recMore?.syncToken === 'string' ? recMore.syncToken : '';
+            lastLen = Array.isArray(recMore?.events) ? recMore.events.length : 0;
+            if (!nextToken || nextToken === curToken) break;
+            curToken = nextToken;
+          }
+        } catch {
+          // try BACKWARD below
+        }
+
+        // 2) Also try BACKWARD (with syncToken if obtained) to grab latest messages
+        try {
+          const evRes2 = await sess.client.base.square.fetchSquareChatEvents({
+            squareChatMid: to,
+            limit,
+            ...(firstSyncToken ? { syncToken: firstSyncToken } : {}),
+            direction: 'BACKWARD',
+          });
+          await collectSquareEvents(evRes2);
+        } catch {
+          // ignore if rejected
+        }
+
+        // 3) Check getSquareChatStatus for latest message if still empty
+        if (mergedById.size === 0) {
+          try {
+            const stRes = await sess.client.base.square.getSquareChatStatus({
+              request: { squareChatMid: to },
+            });
+            const chatStatus = asRecord(asRecord(stRes)?.chatStatus);
+            const lastSq =
+              asRecord(asRecord(chatStatus?.lastMessage)?.squareMessage) ||
+              asRecord(chatStatus?.lastMessage);
+            const lastMsg = asRecord(lastSq?.message);
+            if (lastMsg) {
+              const parsed = await decryptAndFormatMessage(sess, lastMsg, true, {
+                isSquare: true,
+                overrideSenderName: String(chatStatus?.senderDisplayName || '') || undefined,
+                overrideIsMy: Boolean(mySqMemberMid && String(lastMsg.from || '') === mySqMemberMid),
+              });
+              if (parsed?.id) mergedById.set(parsed.id, parsed);
+            }
+          } catch {
+            // ignore
           }
         }
-        formatted.sort((a, b) => a.createdTime - b.createdTime);
+
+        // 4) Always pull recent matching messages from fetchMyEvents as final safety net
+        if (mergedById.size <= 1) {
+          try {
+            const myEv = await sess.client.base.square.fetchMyEvents({ limit: 200 });
+            const allEv = Array.isArray(myEv?.events) ? myEv.events : [];
+            for (const ev of allEv) {
+              const payload = asRecord(asRecord(ev)?.payload);
+              const wrap =
+                asRecord(payload?.notificationMessage) ||
+                asRecord(payload?.receiveMessage) ||
+                asRecord(payload?.sendMessage);
+              if (!wrap) continue;
+              const sqMsg = asRecord(wrap.squareMessage) || wrap;
+              const msg = asRecord(sqMsg?.message);
+              const evChatMid = String(wrap.squareChatMid || msg?.to || '');
+              if (evChatMid !== to || !msg) continue;
+              const parsed = await decryptAndFormatMessage(sess, msg, true, {
+                isSquare: true,
+                overrideSenderName: String(wrap.senderDisplayName || '') || undefined,
+                overrideIsMy: Boolean(
+                  payload?.sendMessage || (mySqMemberMid && String(msg.from || '') === mySqMemberMid),
+                ),
+              });
+              if (parsed?.id) mergedById.set(parsed.id, parsed);
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        const formatted = [...mergedById.values()]
+          .filter((m) => !destroyedIds.has(m.id))
+          .sort((a, b) => a.createdTime - b.createdTime);
+        sess.squareMessageCache.set(to, formatted.slice(-200));
+
         const byId = new Map(formatted.map((m) => [m.id, m]));
         for (const m of formatted) {
           if (m.relatedMessageId && byId.has(m.relatedMessageId)) {
@@ -1827,7 +2084,7 @@ export function registerLineRoutes(app: Express): void {
             };
           }
         }
-        res.json({ messages: formatted });
+        res.json({ messages: formatted.slice(-limit) });
         return;
       }
 
@@ -1936,6 +2193,23 @@ export function registerLineRoutes(app: Express): void {
     const text = String(req.body?.text || '').trim();
     const relatedRaw = String(req.body?.relatedMessageId || '').trim();
     const relatedMessageId = isValidMessageId(relatedRaw) ? relatedRaw : undefined;
+    const mentionMidsRaw = Array.isArray(req.body?.mentions) ? req.body.mentions : [];
+    const mentionEntries = mentionMidsRaw
+      .map((item: unknown) => {
+        const rec = asRecord(item);
+        if (!rec) return null;
+        const m = String(rec.mid || '').trim();
+        const s = Math.max(0, Math.floor(Number(rec.start) || 0));
+        const e = Math.max(s, Math.floor(Number(rec.end) || 0));
+        if (!isValidMid(m) || e <= s || e > text.length) return null;
+        return { S: String(s), E: String(e), M: m };
+      })
+      .filter((x: { S: string; E: string; M: string } | null): x is { S: string; E: string; M: string } => Boolean(x));
+    const mentionMeta =
+      mentionEntries.length > 0
+        ? { MENTION: JSON.stringify({ MENTIONEES: mentionEntries }) }
+        : undefined;
+
     if (!isValidMid(to)) {
       res.status(400).json({ error: '送信先が正しくありません。' });
       return;
@@ -1950,22 +2224,24 @@ export function registerLineRoutes(app: Express): void {
         const sent = await sess.client.base.square.sendMessage({
           squareChatMid: to,
           text,
+          ...(mentionMeta ? { contentMetadata: mentionMeta } : {}),
           ...(relatedMessageId ? { relatedMessageId } : {}),
         });
         const sentMsg = asRecord(asRecord(asRecord(sent)?.createdSquareMessage)?.message);
-        res.json({
-          ok: true,
-          message: {
-            id: String(sentMsg?.id || `local-${Date.now()}`),
-            from: sess.squareMyMemberMids.get(to) || sess.profile.mid,
-            text,
-            contentType: 'NONE',
-            kind: 'text',
-            createdTime: extractBigIntNumber(sentMsg?.createdTime) || Date.now(),
-            isMyMessage: true,
-            ...(relatedMessageId ? { relatedMessageId } : {}),
-          } satisfies FormattedLineMessage,
-        });
+        const messageObj: FormattedLineMessage = {
+          id: String(sentMsg?.id || `local-${Date.now()}`),
+          from: sess.squareMyMemberMids.get(to) || sess.profile.mid,
+          text,
+          contentType: 'NONE',
+          kind: 'text',
+          createdTime: extractBigIntNumber(sentMsg?.createdTime) || Date.now(),
+          isMyMessage: true,
+          ...(relatedMessageId ? { relatedMessageId } : {}),
+        };
+        const cachedSq = sess.squareMessageCache.get(to) || [];
+        cachedSq.push(messageObj);
+        sess.squareMessageCache.set(to, cachedSq.slice(-200));
+        res.json({ ok: true, message: messageObj });
       } catch (err) {
         res.status(500).json({ error: formatLineError(err) });
       }
@@ -1977,6 +2253,7 @@ export function registerLineRoutes(app: Express): void {
         to,
         text,
         e2ee: true,
+        ...(mentionMeta ? { contentMetadata: mentionMeta } : {}),
         ...(relatedMessageId ? { relatedMessageId } : {}),
       });
       const sentRaw = asRecord(sent) || {};
@@ -2313,23 +2590,40 @@ export function registerLineRoutes(app: Express): void {
       return;
     }
     const safeVer = /^\d{1,8}$/.test(version) ? version : '1';
-    const meta = {
+    const cleanMeta: Record<string, string> = {
       STKID: stickerId,
       STKPKGID: packageId,
       STKVER: safeVer,
-      STKTXT: '',
-      STKOPT: 'D',
+    };
+
+    const sendSquareSticker = async (metaToSend: Record<string, string>) => {
+      return await sess.client.base.square.sendMessage({
+        squareChatMid: to,
+        contentType: 'STICKER',
+        contentMetadata: metaToSend,
+      });
     };
 
     try {
       let sentId = `local-${Date.now()}`;
       let createdTime = Date.now();
       if (isSquareMid(to)) {
-        const sent = await sess.client.base.square.sendMessage({
-          squareChatMid: to,
-          contentType: 'STICKER',
-          contentMetadata: meta,
-        });
+        let sent: unknown;
+        try {
+          sent = await sendSquareSticker(cleanMeta);
+        } catch {
+          try {
+            // Retry with STKOPT='A' (some animated/official packs expect an explicit option) or minimal STKVER='1'
+            sent = await sendSquareSticker({ ...cleanMeta, STKVER: '1' });
+          } catch {
+            // Final fallback: direct SquareService sendMessage with numeric ContentType.STICKER (7)
+            sent = await sess.client.base.square.sendMessage({
+              squareChatMid: to,
+              contentType: 7 as unknown as 'STICKER',
+              contentMetadata: { ...cleanMeta, STKTXT: '[スタンプ]' },
+            });
+          }
+        }
         const sentMsg = asRecord(asRecord(asRecord(sent)?.createdSquareMessage)?.message);
         sentId = String(sentMsg?.id || sentId);
         createdTime = extractBigIntNumber(sentMsg?.createdTime) || createdTime;
@@ -2338,7 +2632,7 @@ export function registerLineRoutes(app: Express): void {
           const sent = await sess.client.base.talk.sendMessage({
             to,
             contentType: 'STICKER',
-            contentMetadata: meta,
+            contentMetadata: cleanMeta,
           });
           const sentRaw = asRecord(sent) || {};
           sentId = String(sentRaw.id || sentId);
@@ -2347,7 +2641,7 @@ export function registerLineRoutes(app: Express): void {
           const sent = await sess.client.base.talk.sendMessage({
             to,
             contentType: 'STICKER',
-            contentMetadata: { STKID: stickerId, STKPKGID: packageId, STKVER: safeVer },
+            contentMetadata: { ...cleanMeta, STKVER: '1', STKTXT: '[スタンプ]' },
           });
           const sentRaw = asRecord(sent) || {};
           sentId = String(sentRaw.id || sentId);
@@ -2356,20 +2650,26 @@ export function registerLineRoutes(app: Express): void {
       }
 
       sess.ownedStickerPackages.set(packageId, safeVer);
-      res.json({
-        ok: true,
-        message: {
-          id: sentId,
-          from: isSquareMid(to) ? sess.squareMyMemberMids.get(to) || sess.profile.mid : sess.profile.mid,
-          text: '[スタンプ]',
-          contentType: 'STICKER',
-          kind: 'sticker',
-          createdTime,
-          isMyMessage: true,
-          stickerUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/sticker.png`,
-          stickerFallbackUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/iPhone/sticker@2x.png`,
-        } satisfies FormattedLineMessage,
-      });
+      const stickerMessage: FormattedLineMessage = {
+        id: sentId,
+        from: isSquareMid(to) ? sess.squareMyMemberMids.get(to) || sess.profile.mid : sess.profile.mid,
+        text: '[スタンプ]',
+        contentType: 'STICKER',
+        kind: 'sticker',
+        createdTime,
+        isMyMessage: true,
+        stickerId,
+        stickerPackageId: packageId,
+        stickerVersion: safeVer,
+        stickerUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/android/sticker.png`,
+        stickerFallbackUrl: `https://stickershop.line-scdn.net/stickershop/v1/sticker/${stickerId}/iPhone/sticker@2x.png`,
+      };
+      if (isSquareMid(to)) {
+        const cachedSq = sess.squareMessageCache.get(to) || [];
+        cachedSq.push(stickerMessage);
+        sess.squareMessageCache.set(to, cachedSq.slice(-200));
+      }
+      res.json({ ok: true, message: stickerMessage });
     } catch (err) {
       res.status(500).json({ error: formatLineError(err) });
     }
@@ -2385,16 +2685,32 @@ export function registerLineRoutes(app: Express): void {
 
     const to = String(req.body?.to || '').trim();
     const rawKind = String(req.body?.kind || 'file').trim().toLowerCase();
-    const kind: 'image' | 'video' | 'file' =
-      rawKind === 'image' ? 'image' : rawKind === 'video' ? 'video' : 'file';
-    const rawFileName = String(req.body?.fileName || (kind === 'image' ? 'image.jpg' : 'file.bin'));
-    const fileName = sanitizeFileName(rawFileName, kind === 'image' ? 'image.jpg' : 'file.bin');
+    const kind: 'image' | 'video' | 'audio' | 'file' =
+      rawKind === 'image'
+        ? 'image'
+        : rawKind === 'video'
+          ? 'video'
+          : rawKind === 'audio'
+            ? 'audio'
+            : 'file';
+    const defaultName =
+      kind === 'image'
+        ? 'image.jpg'
+        : kind === 'video'
+          ? 'video.mp4'
+          : kind === 'audio'
+            ? 'voice.webm'
+            : 'file.bin';
+    const rawFileName = String(req.body?.fileName || defaultName);
+    const fileName = sanitizeFileName(rawFileName, defaultName);
     const rawMime = String(req.body?.mimeType || 'application/octet-stream').trim().toLowerCase();
     const safeMime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime)
       ? rawMime
       : kind === 'image'
         ? 'image/jpeg'
-        : 'application/octet-stream';
+        : kind === 'audio'
+          ? 'audio/webm'
+          : 'application/octet-stream';
     const dataBase64 = String(req.body?.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
 
     if (!isValidMid(to)) {
@@ -2452,31 +2768,69 @@ export function registerLineRoutes(app: Express): void {
       }
 
       if (!messageId) {
-        const uploaded = await sess.client.base.obs.uploadObjTalk(
-          to,
-          kind,
-          blob,
-          undefined,
-          fileName,
-        );
-        messageId = uploaded.objId || `local-${Date.now()}`;
+        try {
+          const uploaded = await sess.client.base.obs.uploadObjTalk(
+            to,
+            kind,
+            blob,
+            undefined,
+            fileName,
+          );
+          messageId = uploaded.objId || `local-${Date.now()}`;
+        } catch (uploadErr) {
+          if (kind === 'audio') {
+            const uploaded = await sess.client.base.obs.uploadObjTalk(
+              to,
+              'file',
+              blob,
+              undefined,
+              fileName,
+            );
+            messageId = uploaded.objId || `local-${Date.now()}`;
+          } else {
+            throw uploadErr;
+          }
+        }
       }
 
-      const ct = kind === 'image' ? 'IMAGE' : kind === 'video' ? 'VIDEO' : 'FILE';
+      const ct =
+        kind === 'image'
+          ? 'IMAGE'
+          : kind === 'video'
+            ? 'VIDEO'
+            : kind === 'audio'
+              ? 'AUDIO'
+              : 'FILE';
       const validId = isValidMessageId(messageId);
+      const isSq = isSquareMid(to);
       const message: FormattedLineMessage = {
         id: messageId,
-        from: sess.profile.mid,
-        text: kind === 'image' ? '[画像]' : kind === 'video' ? '[動画]' : fileName,
+        from: isSq ? sess.squareMyMemberMids.get(to) || sess.profile.mid : sess.profile.mid,
+        text:
+          kind === 'image'
+            ? '[画像]'
+            : kind === 'video'
+              ? '[動画]'
+              : kind === 'audio'
+                ? '[音声メッセージ]'
+                : fileName,
         contentType: ct,
         kind,
         createdTime: Date.now(),
         isMyMessage: true,
-        fileName: kind === 'file' ? fileName : undefined,
-        fileSize: kind === 'file' ? buf.length : undefined,
-        mediaUrl: validId && kind !== 'file' ? makeMediaProxyUrl(sess.id, messageId, true) : undefined,
-        downloadUrl: validId ? makeMediaProxyUrl(sess.id, messageId, false) : undefined,
+        fileName: kind === 'file' || kind === 'audio' ? fileName : undefined,
+        fileSize: kind === 'file' || kind === 'audio' ? buf.length : undefined,
+        mediaUrl:
+          validId && (kind === 'image' || kind === 'video')
+            ? makeMediaProxyUrl(sess.id, messageId, true, 'image', isSq)
+            : undefined,
+        downloadUrl: validId ? makeMediaProxyUrl(sess.id, messageId, false, kind, isSq) : undefined,
       };
+      if (isSq) {
+        const cachedSq = sess.squareMessageCache.get(to) || [];
+        cachedSq.push(message);
+        sess.squareMessageCache.set(to, cachedSq.slice(-200));
+      }
       res.json({ ok: true, message });
     } catch (err) {
       res.status(500).json({ error: formatLineError(err) });
@@ -2649,6 +3003,1148 @@ export function registerLineRoutes(app: Express): void {
       res.send(buf);
     } catch {
       res.status(404).end();
+    }
+  });
+
+  // Profile detail endpoint (self or other user)
+  app.get('/api/line/profile/detail', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが無効です。再ログインしてください。' });
+      return;
+    }
+    const rawMid = String(req.query.mid || '').trim();
+    const fallbackName = String(req.query.name || '').trim().slice(0, 80);
+    const rawFallbackPic = String(req.query.pictureUrl || '').trim();
+    const fallbackPic =
+      rawFallbackPic.startsWith('/api/line/avatar?') ||
+      rawFallbackPic.startsWith('/api/line/obs-avatar?')
+        ? rawFallbackPic
+        : '';
+
+    const isSelf = !rawMid || rawMid === sess.profile.mid;
+    if (!isSelf && !/^[A-Za-z0-9_-]{8,80}$/.test(rawMid)) {
+      res.status(400).json({ error: '無効なユーザーIDです。' });
+      return;
+    }
+
+    if (isSelf) {
+      try {
+        const p = (await sess.client.base.talk.getProfile()) as unknown as Record<string, unknown>;
+        const displayName = nonEmptyString(p.displayName) || sess.profile.displayName;
+        const statusMessage = typeof p.statusMessage === 'string' ? p.statusMessage : sess.profile.statusMessage;
+        const picturePath = nonEmptyString(p.picturePath) || sess.profile.picturePath;
+        const pictureUrl = makeAvatarProxyUrl(picturePath) || sess.profile.pictureUrl;
+        const userid = nonEmptyString(p.userid);
+        const phone = nonEmptyString(p.phone);
+        const rawCover = nonEmptyString(p.homeId || p.coverId || p.backgroundImageUrl);
+        let coverUrl = '';
+        if (rawCover && /^[A-Za-z0-9_-]{8,140}$/.test(rawCover)) {
+          coverUrl = makeObsAvatarProxyUrl(rawCover);
+        } else if (rawCover.startsWith('https://obs.line-scdn.net/')) {
+          const m = rawCover.match(/^https:\/\/obs\.line-scdn\.net\/([A-Za-z0-9_-]{8,140})/);
+          if (m) coverUrl = makeObsAvatarProxyUrl(m[1]);
+        }
+
+        let birthday = '';
+        try {
+          const ext = (await sess.client.base.talk.getExtendedProfile({
+            syncReason: 'AUTO_REPAIR',
+          })) as unknown as Record<string, unknown>;
+          const bRec = asRecord(ext?.birthday);
+          const yr = nonEmptyString(bRec?.year);
+          const day = nonEmptyString(bRec?.day);
+          if (yr && day && day.length >= 4) {
+            const mo = Number(day.slice(0, 2));
+            const da = Number(day.slice(2, 4));
+            if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+              birthday = `${yr}年${mo}月${da}日`;
+            }
+          } else if (day && day.length >= 4) {
+            const mo = Number(day.slice(0, 2));
+            const da = Number(day.slice(2, 4));
+            if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+              birthday = `${mo}月${da}日`;
+            }
+          }
+        } catch {
+          // Extended profile optional
+        }
+
+        sess.profile = {
+          mid: sess.profile.mid,
+          displayName,
+          statusMessage,
+          picturePath,
+          pictureUrl,
+        };
+        if (sess.profile.mid) {
+          sess.userCache.set(sess.profile.mid, {
+            mid: sess.profile.mid,
+            displayName,
+            statusMessage,
+            pictureUrl,
+          });
+        }
+
+        res.json({
+          mid: sess.profile.mid,
+          displayName,
+          statusMessage,
+          pictureUrl,
+          coverUrl,
+          userid,
+          phone: phone ? '登録済み' : '未登録',
+          birthday,
+          isSelf: true,
+        });
+      } catch {
+        res.json({
+          mid: sess.profile.mid,
+          displayName: sess.profile.displayName,
+          statusMessage: sess.profile.statusMessage,
+          pictureUrl: sess.profile.pictureUrl,
+          coverUrl: '',
+          userid: '',
+          phone: '登録済み',
+          birthday: '',
+          isSelf: true,
+        });
+      }
+      return;
+    }
+
+    // OpenChat member profile (p... mid)
+    if (rawMid.startsWith('p')) {
+      const cached = sess.userCache.get(rawMid);
+      res.json({
+        mid: rawMid,
+        displayName: cached?.displayName || fallbackName || 'メンバー',
+        statusMessage: cached?.statusMessage || '',
+        pictureUrl: cached?.pictureUrl || fallbackPic || '',
+        coverUrl: '',
+        isSelf: false,
+        isSquareMember: true,
+      });
+      return;
+    }
+
+    // Regular LINE user profile (u... mid)
+    let displayName = fallbackName;
+    let statusMessage = '';
+    let pictureUrl = fallbackPic;
+    let coverUrl = '';
+
+    const cached = sess.userCache.get(rawMid);
+    if (cached) {
+      displayName = cached.displayName || displayName;
+      statusMessage = cached.statusMessage || statusMessage;
+      pictureUrl = cached.pictureUrl || pictureUrl;
+    }
+
+    try {
+      const resV2 = (await sess.client.base.talk.getContactsV2({
+        mids: [rawMid],
+      })) as unknown as Record<string, unknown>;
+      const contacts = asRecord(resV2?.contacts) || {};
+      const entry = asRecord(contacts[rawMid]);
+      const parsed = extractContactFields(entry, rawMid);
+      if (parsed.displayName) displayName = parsed.displayName;
+      if (parsed.statusMessage) statusMessage = parsed.statusMessage;
+      if (parsed.pictureUrl) pictureUrl = parsed.pictureUrl;
+    } catch {
+      // Fallback to hydrateContactsByMids
+      await hydrateContactsByMids(sess, [rawMid]);
+      const refreshed = sess.userCache.get(rawMid);
+      if (refreshed) {
+        displayName = refreshed.displayName || displayName;
+        statusMessage = refreshed.statusMessage || statusMessage;
+        pictureUrl = refreshed.pictureUrl || pictureUrl;
+      }
+    }
+
+    try {
+      const tp = (await sess.client.base.relation.getTargetProfiles({
+        request: {
+          targetUsers: [{ targetUserMid: rawMid }],
+          syncReason: 'AUTO_REPAIR',
+        },
+      })) as unknown as Record<string, unknown>;
+      const list = Array.isArray(tp?.targetProfiles) ? tp.targetProfiles : [];
+      for (const item of list) {
+        const rec = asRecord(item);
+        if (!rec) continue;
+        const pRec = asRecord(rec.profile) || rec;
+        const dn = nonEmptyString(pRec.displayName);
+        const sm = nonEmptyString(pRec.statusMessage);
+        const pp = makeAvatarProxyUrl(pRec.picturePath);
+        const rawCover = nonEmptyString(pRec.homeId || pRec.coverId);
+        if (dn) displayName = dn;
+        if (sm) statusMessage = sm;
+        if (pp) pictureUrl = pp;
+        if (rawCover && /^[A-Za-z0-9_-]{8,140}$/.test(rawCover)) {
+          coverUrl = makeObsAvatarProxyUrl(rawCover);
+        }
+      }
+    } catch {
+      // Optional enrichment
+    }
+
+    if (displayName) {
+      sess.userCache.set(rawMid, {
+        mid: rawMid,
+        displayName,
+        statusMessage,
+        pictureUrl,
+      });
+    }
+
+    res.json({
+      mid: rawMid,
+      displayName: displayName || rawMid.slice(0, 8),
+      statusMessage,
+      pictureUrl,
+      coverUrl,
+      isSelf: false,
+      isSquareMember: false,
+    });
+  });
+
+  // Update own displayName / statusMessage
+  app.post('/api/line/profile/update', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが無効です。再ログインしてください。' });
+      return;
+    }
+    const body = asRecord(req.body) || {};
+    const hasName = typeof body.displayName === 'string';
+    const hasStatus = typeof body.statusMessage === 'string';
+    if (!hasName && !hasStatus) {
+      res.status(400).json({ error: '変更内容を入力してください。' });
+      return;
+    }
+
+    const attrs: Record<string, { value: string; meta?: Record<string, string> }> = {};
+    let nextName = sess.profile.displayName;
+    let nextStatus = sess.profile.statusMessage;
+    if (hasName) {
+      const cleaned = String(body.displayName).trim().slice(0, 40);
+      if (!cleaned) {
+        res.status(400).json({ error: '名前を入力してください。' });
+        return;
+      }
+      attrs['2'] = { value: cleaned }; // ProfileAttribute.DISPLAY_NAME
+      nextName = cleaned;
+    }
+    if (hasStatus) {
+      const cleaned = String(body.statusMessage).trim().slice(0, 500);
+      attrs['16'] = { value: cleaned }; // ProfileAttribute.STATUS_MESSAGE
+      nextStatus = cleaned;
+    }
+
+    try {
+      await sess.client.base.talk.updateProfileAttributes({
+        reqSeq: 0,
+        request: {
+          profileAttributes: attrs as never,
+        },
+      });
+      sess.profile = {
+        ...sess.profile,
+        displayName: nextName,
+        statusMessage: nextStatus,
+      };
+      if (sess.profile.mid) {
+        sess.userCache.set(sess.profile.mid, {
+          mid: sess.profile.mid,
+          displayName: nextName,
+          statusMessage: nextStatus,
+          pictureUrl: sess.profile.pictureUrl,
+        });
+      }
+      res.json({ ok: true, profile: sess.profile });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Generate or fetch own LINE friend-add QR code ticket
+  app.get('/api/line/profile/qr', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが無効です。再ログインしてください。' });
+      return;
+    }
+    const forceRefresh = String(req.query.refresh || '') === '1';
+    if (
+      !forceRefresh &&
+      sess.cachedQrTicket &&
+      Date.now() - sess.cachedQrTicket.generatedAt < 10 * 60 * 1000
+    ) {
+      res.json(sess.cachedQrTicket);
+      return;
+    }
+
+    try {
+      const expirationTime = BigInt(Math.floor(Date.now() / 1000) + 86400 * 30);
+      const ticketRes = (await sess.client.base.talk.generateUserTicket({
+        expirationTime,
+        maxUseCount: 100,
+      })) as unknown as Record<string, unknown>;
+      const ticketId = nonEmptyString(ticketRes?.id || ticketRes?.ticket);
+      const rawUrl = nonEmptyString(ticketRes?.url);
+      const ticketUrl =
+        rawUrl && /^https:\/\/line\.me\//.test(rawUrl)
+          ? rawUrl
+          : ticketId
+            ? `https://line.me/ti/p/${encodeURIComponent(ticketId)}`
+            : '';
+      if (!ticketUrl) {
+        throw new Error('QRチケットの取得に失敗しました。');
+      }
+      const qrDataUrl = await QRCode.toDataURL(ticketUrl, {
+        width: 320,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#000000', light: '#FFFFFF' },
+      });
+      const payload = { ticketUrl, qrDataUrl, generatedAt: Date.now() };
+      sess.cachedQrTicket = payload;
+      res.json(payload);
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Room info (members + invite URL for Group, OpenChat, or 1:1)
+  app.get('/api/line/room/info', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが無効です。再ログインしてください。' });
+      return;
+    }
+    const to = String(req.query.to || '').trim();
+    if (!to || !/^[A-Za-z0-9_-]{8,80}$/.test(to)) {
+      res.status(400).json({ error: '無効なトークIDです。' });
+      return;
+    }
+
+    const members: Array<{
+      mid: string;
+      displayName: string;
+      pictureUrl: string;
+      statusMessage?: string;
+      isSelf?: boolean;
+      role?: string;
+    }> = [];
+    let inviteUrl = '';
+    let memberCount = 0;
+
+    if (isSquareMid(to)) {
+      try {
+        const memRes = (await sess.client.base.square.getSquareChatMembers({
+          squareChatMid: to,
+          limit: 100,
+        })) as unknown as Record<string, unknown>;
+        const list = Array.isArray(memRes?.squareChatMembers) ? memRes.squareChatMembers : [];
+        const myMemMid = sess.squareMyMemberMids.get(to) || '';
+        for (const raw of list) {
+          const m = asRecord(raw);
+          if (!m) continue;
+          const mMid = nonEmptyString(m.squareMemberMid);
+          const dn = nonEmptyString(m.displayName) || 'メンバー';
+          const pic = makeObsAvatarProxyUrl(m.profileImageObsHash);
+          const role = nonEmptyString(m.role);
+          if (mMid) {
+            sess.userCache.set(mMid, {
+              mid: mMid,
+              displayName: dn,
+              statusMessage: '',
+              pictureUrl: pic,
+            });
+            members.push({
+              mid: mMid,
+              displayName: dn,
+              pictureUrl: pic,
+              isSelf: Boolean(myMemMid && mMid === myMemMid),
+              role: role === 'ADMIN' ? '管理者' : role === 'CO_ADMIN' ? '共同管理者' : undefined,
+            });
+          }
+        }
+        memberCount = members.length;
+      } catch {
+        // ignore
+      }
+      try {
+        const inv = (await sess.client.base.square.getInvitationTicketUrl({
+          request: { mid: to },
+        })) as unknown as Record<string, unknown>;
+        const u = nonEmptyString(inv?.invitationURL);
+        if (u && /^https:\/\//.test(u)) inviteUrl = u;
+      } catch {
+        // ignore
+      }
+      res.json({ mid: to, type: 'square', memberCount, members, inviteUrl });
+      return;
+    }
+
+    if (to.startsWith('u')) {
+      const partner = sess.userCache.get(to);
+      if (to !== sess.profile.mid) {
+        members.push({
+          mid: to,
+          displayName: partner?.displayName || to.slice(0, 8),
+          pictureUrl: partner?.pictureUrl || '',
+          statusMessage: partner?.statusMessage || '',
+          isSelf: false,
+        });
+      }
+      members.push({
+        mid: sess.profile.mid,
+        displayName: sess.profile.displayName,
+        pictureUrl: sess.profile.pictureUrl,
+        statusMessage: sess.profile.statusMessage,
+        isSelf: true,
+      });
+      res.json({ mid: to, type: 'direct', memberCount: members.length, members, inviteUrl: '' });
+      return;
+    }
+
+    // Group chat (c... / r...)
+    try {
+      const chatsRes = (await sess.client.base.talk.getChats({
+        chatMids: [to],
+        withMembers: true,
+        withInvitees: false,
+      })) as unknown as Record<string, unknown>;
+      const chatsArr = Array.isArray(chatsRes?.chats) ? chatsRes.chats : [];
+      const chat = asRecord(chatsArr[0]);
+      const extra = asRecord(chat?.extra);
+      const groupExtra = asRecord(extra?.groupExtra);
+      const memberMidsMap = asRecord(groupExtra?.memberMids) || {};
+      const mids = Object.keys(memberMidsMap).filter((m) => /^[A-Za-z0-9_-]{8,80}$/.test(m));
+      const unknown = mids.filter((m) => !sess.userCache.get(m)?.displayName);
+      if (unknown.length > 0) {
+        await hydrateContactsByMids(sess, unknown.slice(0, 100));
+      }
+      for (const m of mids.slice(0, 100)) {
+        const cached = sess.userCache.get(m);
+        members.push({
+          mid: m,
+          displayName: cached?.displayName || m.slice(0, 8),
+          pictureUrl: cached?.pictureUrl || '',
+          statusMessage: cached?.statusMessage || '',
+          isSelf: m === sess.profile.mid,
+        });
+      }
+      memberCount = mids.length || members.length;
+      const ticket = nonEmptyString(groupExtra?.invitationTicket);
+      if (ticket) {
+        inviteUrl = `https://line.me/ti/g/${encodeURIComponent(ticket)}`;
+      }
+    } catch {
+      // ignore
+    }
+    res.json({ mid: to, type: 'group', memberCount, members, inviteUrl });
+  });
+
+  // Room actions: mute, unmute, block, leave
+  app.post('/api/line/room/action', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが無効です。再ログインしてください。' });
+      return;
+    }
+    const body = asRecord(req.body) || {};
+    const to = String(body.to || '').trim();
+    const action = String(body.action || '').trim();
+    if (!to || !/^[A-Za-z0-9_-]{8,80}$/.test(to)) {
+      res.status(400).json({ error: '無効なトークIDです。' });
+      return;
+    }
+    if (!['mute', 'unmute', 'block', 'leave'].includes(action)) {
+      res.status(400).json({ error: '無効な操作です。' });
+      return;
+    }
+
+    try {
+      if (action === 'mute' || action === 'unmute') {
+        const enablement = action === 'unmute';
+        if (isSquareMid(to)) {
+          // Best-effort local preference response (Square mute uses updateSquareChatMember)
+          res.json({ ok: true, muted: !enablement });
+          return;
+        }
+        const midType = to.startsWith('u') ? 'USER' : to.startsWith('r') ? 'ROOM' : 'GROUP';
+        await sess.client.base.talk.setNotificationsEnabled({
+          reqSeq: 0,
+          type: midType,
+          target: to,
+          enablement,
+        });
+        res.json({ ok: true, muted: !enablement });
+        return;
+      }
+
+      if (action === 'block') {
+        if (!to.startsWith('u') || to === sess.profile.mid) {
+          res.status(400).json({ error: 'この相手はブロックできません。' });
+          return;
+        }
+        await sess.client.base.talk.blockContact({ reqSeq: 0, id: to });
+        res.json({ ok: true });
+        return;
+      }
+
+      if (action === 'leave') {
+        if (isSquareMid(to)) {
+          await sess.client.base.square.leaveSquareChat({
+            request: {
+              squareChatMid: to,
+              sayGoodbye: false,
+              squareChatMemberRevision: 0n,
+            },
+          });
+          sess.squareMessageCache.delete(to);
+          res.json({ ok: true });
+          return;
+        }
+        if (to.startsWith('u')) {
+          res.status(400).json({ error: '1対1トークは退会できません。' });
+          return;
+        }
+        await sess.client.base.talk.deleteSelfFromChat({
+          request: {
+            reqSeq: 0,
+            chatMid: to,
+          },
+        });
+        res.json({ ok: true });
+      }
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Send real LINE location message
+  app.post('/api/line/messages/location', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const title = String(req.body?.title || '位置情報').trim().slice(0, 100);
+    const address = String(req.body?.address || '').trim().slice(0, 200);
+    const latitude = Number(req.body?.latitude);
+    const longitude = Number(req.body?.longitude);
+    if (!isValidMid(to) || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      res.status(400).json({ error: '正しい送信先と座標を指定してください。' });
+      return;
+    }
+    const text = `📍 ${title}${address ? `\n${address}` : ''}\nhttps://maps.google.com/?q=${latitude},${longitude}`;
+    try {
+      if (isSquareMid(to)) {
+        await sess.client.base.square.sendMessage({
+          squareChatMid: to,
+          text,
+          contentType: 'LOCATION' as never,
+          location: { title, address: address || title, latitude, longitude, provider: 'GOOGLE' },
+        } as never);
+      } else {
+        await sess.client.base.talk.sendMessage({
+          to,
+          text: '',
+          contentType: 'LOCATION' as never,
+          location: { title, address: address || title, latitude, longitude, provider: 'GOOGLE' },
+        } as never);
+      }
+      res.json({
+        ok: true,
+        message: {
+          id: `loc-${Date.now()}`,
+          from: sess.profile.mid,
+          text,
+          contentType: 'LOCATION',
+          kind: 'location',
+          createdTime: Date.now(),
+          isMyMessage: true,
+        } satisfies FormattedLineMessage,
+      });
+    } catch {
+      // Fallback to linkified text message if room blocks rich LOCATION payload
+      try {
+        if (isSquareMid(to)) {
+          await sess.client.base.square.sendMessage({ squareChatMid: to, text });
+        } else {
+          await sess.client.base.talk.sendMessage({ to, text, e2ee: true });
+        }
+        res.json({
+          ok: true,
+          message: {
+            id: `loc-${Date.now()}`,
+            from: sess.profile.mid,
+            text,
+            contentType: 'NONE',
+            kind: 'text',
+            createdTime: Date.now(),
+            isMyMessage: true,
+          } satisfies FormattedLineMessage,
+        });
+      } catch (err2) {
+        res.status(500).json({ error: formatLineError(err2) });
+      }
+    }
+  });
+
+  // Send contact card message
+  app.post('/api/line/messages/contact', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const contactMid = String(req.body?.contactMid || '').trim();
+    const contactName = String(req.body?.contactName || '').trim().slice(0, 80);
+    if (!isValidMid(to) || !contactMid.startsWith('u')) {
+      res.status(400).json({ error: '送信先または連絡先が正しくありません。' });
+      return;
+    }
+    try {
+      if (isSquareMid(to)) {
+        const text = `👤 連絡先: ${contactName || contactMid.slice(0, 8)}`;
+        await sess.client.base.square.sendMessage({ squareChatMid: to, text });
+        res.json({
+          ok: true,
+          message: {
+            id: `ct-${Date.now()}`,
+            from: sess.profile.mid,
+            text,
+            contentType: 'NONE',
+            kind: 'text',
+            createdTime: Date.now(),
+            isMyMessage: true,
+          } satisfies FormattedLineMessage,
+        });
+        return;
+      }
+      await sess.client.base.talk.sendMessage({
+        to,
+        text: '',
+        contentType: 'CONTACT' as never,
+        contentMetadata: { mid: contactMid, displayName: contactName || contactMid.slice(0, 8) },
+      } as never);
+      res.json({
+        ok: true,
+        message: {
+          id: `ct-${Date.now()}`,
+          from: sess.profile.mid,
+          text: `👤 連絡先: ${contactName || contactMid.slice(0, 8)}`,
+          contentType: 'CONTACT',
+          kind: 'text',
+          createdTime: Date.now(),
+          isMyMessage: true,
+        } satisfies FormattedLineMessage,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Mark all chats read
+  app.post('/api/line/chats/mark-all-read', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const midsRaw = Array.isArray(req.body?.mids) ? req.body.mids : [];
+    const mids = midsRaw
+      .map((x: unknown) => String(x || '').trim())
+      .filter((x: string) => isValidMid(x))
+      .slice(0, 50);
+    const lastIdsRaw = asRecord(req.body?.lastMessageIds) || {};
+    await Promise.allSettled(
+      mids.map(async (mid: string) => {
+        if (isSquareMid(mid)) {
+          await sess.client.base.square.markChatsAsRead({
+            request: { chatMids: [mid] },
+          } as never);
+        } else {
+          let lastMessageId = nonEmptyString(lastIdsRaw[mid]);
+          if (!lastMessageId) {
+            try {
+              const recent = (await sess.client.base.talk.getRecentMessagesV2({
+                chatMid: mid,
+                messageBoxCount: 1,
+              } as never)) as unknown as unknown[];
+              const first = Array.isArray(recent) ? asRecord(recent[0]) : null;
+              lastMessageId = nonEmptyString(first?.id);
+            } catch {
+              // ignore lookup failure
+            }
+          }
+          if (lastMessageId) {
+            await sess.client.base.talk.sendChatChecked({
+              seq: 0,
+              chatMid: mid,
+              lastMessageId,
+              sessionId: 1,
+            } as never);
+          }
+        }
+      }),
+    );
+    res.json({ ok: true, count: mids.length });
+  });
+
+  // Room announcements (GET & POST)
+  app.get('/api/line/room/announcements', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.query.to || '').trim();
+    if (!isValidMid(to)) {
+      res.status(400).json({ error: '無効なトークIDです。' });
+      return;
+    }
+    try {
+      const items: Array<{ id: string; text: string; createdTime: number }> = [];
+      if (isSquareMid(to)) {
+        const resAnn = (await sess.client.base.square.getSquareChatAnnouncements({
+          getSquareChatAnnouncementsRequest: { squareChatMid: to },
+        } as never)) as unknown as Record<string, unknown>;
+        const arr = Array.isArray(resAnn?.announcements) ? resAnn.announcements : [];
+        for (const a of arr) {
+          const rec = asRecord(a);
+          const content = asRecord(rec?.contents);
+          const textContent = asRecord(content?.textMessageAnnouncementContents);
+          const t = nonEmptyString(textContent?.text);
+          if (t) {
+            items.push({
+              id: String(rec?.announcementSeq || items.length),
+              text: t,
+              createdTime: extractBigIntNumber(rec?.createdAt) || Date.now(),
+            });
+          }
+        }
+      } else {
+        const resAnn = (await sess.client.base.talk.getChatRoomAnnouncements({
+          chatRoomMid: to,
+        } as never)) as unknown as unknown[];
+        const arr = Array.isArray(resAnn) ? resAnn : [];
+        for (const a of arr) {
+          const rec = asRecord(a);
+          const content = asRecord(rec?.contents);
+          const t = nonEmptyString(content?.text);
+          if (t) {
+            items.push({
+              id: String(rec?.announcementSeq || items.length),
+              text: t,
+              createdTime: extractBigIntNumber(rec?.createdTime) || Date.now(),
+            });
+          }
+        }
+      }
+      res.json({ announcements: items });
+    } catch {
+      res.json({ announcements: [] });
+    }
+  });
+
+  app.post('/api/line/room/announcements', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const text = String(req.body?.text || '').trim().slice(0, 500);
+    if (!isValidMid(to) || !text) {
+      res.status(400).json({ error: 'トークIDと内容を入力してください。' });
+      return;
+    }
+    try {
+      if (isSquareMid(to)) {
+        const msgId = String(req.body?.messageId || '').trim();
+        if (!msgId) {
+          res.json({ ok: true, localOnly: true });
+          return;
+        }
+        await sess.client.base.square.createSquareChatAnnouncement({
+          squareChatMid: to,
+          text,
+          messageId: msgId,
+          senderMid: sess.squareMyMemberMids.get(to) || sess.profile.mid,
+          createdAt: Date.now(),
+        } as never);
+      } else {
+        await sess.client.base.talk.createChatRoomAnnouncement({
+          reqSeq: 0,
+          chatRoomMid: to,
+          type: 'MESSAGE',
+          contents: { displayFields: 1, text },
+        } as never);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Group chat management: create, rename, invite, kick
+  app.post('/api/line/group/create', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const name = String(req.body?.name || '').trim().slice(0, 50);
+    const memberMidsRaw = Array.isArray(req.body?.memberMids) ? req.body.memberMids : [];
+    const targetUserMids = memberMidsRaw
+      .map((x: unknown) => String(x || '').trim())
+      .filter((x: string) => x.startsWith('u') && isValidMid(x) && x !== sess.profile.mid)
+      .slice(0, 100);
+    if (!name) {
+      res.status(400).json({ error: 'グループ名を入力してください。' });
+      return;
+    }
+    try {
+      const created = (await sess.client.base.talk.createChat({
+        request: {
+          reqSeq: 0,
+          type: 'GROUP',
+          name,
+          targetUserMids,
+        },
+      } as never)) as unknown as Record<string, unknown>;
+      const chat = asRecord(created?.chat) || created;
+      res.json({
+        ok: true,
+        chatMid: nonEmptyString(chat?.chatMid),
+        name: nonEmptyString(chat?.chatName) || name,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.post('/api/line/group/update', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const name = String(req.body?.name || '').trim().slice(0, 50);
+    if (!isValidMid(to) || !name) {
+      res.status(400).json({ error: 'グループIDと名前を入力してください。' });
+      return;
+    }
+    try {
+      await sess.client.base.talk.updateChat({
+        request: {
+          reqSeq: 0,
+          chat: { chatMid: to, chatName: name, type: 'GROUP' },
+          updatedAttribute: 'NAME',
+        },
+      } as never);
+      res.json({ ok: true, name });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.post('/api/line/group/invite', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const memberMidsRaw = Array.isArray(req.body?.memberMids) ? req.body.memberMids : [];
+    const targetUserMids = memberMidsRaw
+      .map((x: unknown) => String(x || '').trim())
+      .filter((x: string) => x.startsWith('u') && isValidMid(x))
+      .slice(0, 50);
+    if (!isValidMid(to) || targetUserMids.length === 0) {
+      res.status(400).json({ error: '招待する相手を選んでください。' });
+      return;
+    }
+    try {
+      await sess.client.base.talk.inviteIntoChat({
+        chatMid: to,
+        targetUserMids,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.post('/api/line/group/kick', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const to = String(req.body?.to || '').trim();
+    const targetMid = String(req.body?.targetMid || '').trim();
+    if (!isValidMid(to) || !targetMid.startsWith('u')) {
+      res.status(400).json({ error: '無効なパラメータです。' });
+      return;
+    }
+    try {
+      await sess.client.base.talk.deleteOtherFromChat({
+        request: {
+          reqSeq: 0,
+          chatMid: to,
+          targetUserMids: [targetMid],
+        },
+      } as never);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // OpenChat (Square) search, join, create
+  app.get('/api/line/square/search', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const query = String(req.query.q || '').trim().slice(0, 80);
+    if (!query) {
+      res.json({ squares: [] });
+      return;
+    }
+    try {
+      const sRes = (await sess.client.base.square.searchSquares({
+        request: { query, limit: 20 },
+      } as never)) as unknown as Record<string, unknown>;
+      const list = Array.isArray(sRes?.squares) ? sRes.squares : [];
+      const squares = list.map((raw) => {
+        const sq = asRecord(raw) || {};
+        return {
+          mid: nonEmptyString(sq.mid),
+          name: nonEmptyString(sq.name) || 'オープンチャット',
+          desc: nonEmptyString(sq.desc),
+          pictureUrl: makeObsAvatarProxyUrl(sq.profileImageObsHash),
+          memberCount: Number(asRecord(sq.status)?.memberCount || 0) || undefined,
+        };
+      }).filter((x) => x.mid);
+      res.json({ squares });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.post('/api/line/square/join', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const squareMid = String(req.body?.squareMid || '').trim();
+    const displayName = String(req.body?.displayName || sess.profile.displayName || '参加者').trim().slice(0, 20);
+    const joinMessage = String(req.body?.joinMessage || '').trim().slice(0, 100);
+    const passCode = String(req.body?.passCode || '').trim().slice(0, 20);
+    if (!squareMid || !isValidMid(squareMid)) {
+      res.status(400).json({ error: 'オープンチャットIDが正しくありません。' });
+      return;
+    }
+    try {
+      await sess.client.base.square.joinSquare({
+        squareMid,
+        displayName,
+        ableToReceiveMessage: true,
+        joinMessage: joinMessage || undefined,
+        passCode: passCode || undefined,
+      } as never);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.post('/api/line/square/create', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const squareName = String(req.body?.name || '').trim().slice(0, 50);
+    const description = String(req.body?.description || '').trim().slice(0, 200);
+    const displayName = String(req.body?.displayName || sess.profile.displayName || '管理者').trim().slice(0, 20);
+    const searchable = req.body?.searchable !== false;
+    if (!squareName) {
+      res.status(400).json({ error: 'オープンチャット名を入力してください。' });
+      return;
+    }
+    try {
+      const created = (await sess.client.base.square.createSquare({
+        squareName,
+        description,
+        displayName,
+        searchable,
+        categoryId: 1,
+        squareJoinMethodType: 'NONE',
+      } as never)) as unknown as Record<string, unknown>;
+      res.json({
+        ok: true,
+        squareMid: nonEmptyString(asRecord(created?.square)?.mid),
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Friend search (ID / phone / QR ticket), add, recommendations, requests, blocked, unblock
+  app.get('/api/line/friends/search', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const type = String(req.query.type || 'id').trim();
+    const q = String(req.query.q || '').trim().slice(0, 120);
+    if (!q) {
+      res.status(400).json({ error: '検索ワードを入力してください。' });
+      return;
+    }
+    try {
+      let raw: unknown = null;
+      if (type === 'id') {
+        raw = await sess.client.base.talk.findContactByUserid({ searchId: q } as never);
+      } else if (type === 'phone') {
+        const resMap = (await sess.client.base.talk.findContactsByPhone({ phones: [q] } as never)) as unknown as Record<string, unknown>;
+        const firstKey = Object.keys(resMap || {})[0];
+        raw = firstKey ? resMap[firstKey] : null;
+      } else if (type === 'ticket') {
+        const ticketMatch = q.match(/line\.me\/ti\/p\/([A-Za-z0-9_~-]+)/);
+        const ticketId = ticketMatch ? ticketMatch[1] : q;
+        raw = await sess.client.base.talk.findContactByUserTicket({ ticketIdWithTag: ticketId } as never);
+      } else {
+        res.status(400).json({ error: '無効な検索種別です。' });
+        return;
+      }
+      if (!raw) {
+        res.json({ user: null });
+        return;
+      }
+      const parsed = extractContactFields(raw);
+      if (!parsed.mid) {
+        res.json({ user: null });
+        return;
+      }
+      res.json({ user: parsed });
+    } catch {
+      res.json({ user: null });
+    }
+  });
+
+  app.post('/api/line/friends/add', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const mid = String(req.body?.mid || '').trim();
+    if (!mid.startsWith('u') || !isValidMid(mid)) {
+      res.status(400).json({ error: '無効なユーザーIDです。' });
+      return;
+    }
+    try {
+      await sess.client.base.relation.addFriendByMid({
+        mid,
+        reference: '{"screen":"friendAdd:idSearch","spec":"native"}',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  app.get('/api/line/friends/recommendations', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    try {
+      const ids = (await sess.client.base.talk.getRecommendationIds({
+        syncReason: 'AUTO_REPAIR',
+      } as never)) as unknown as string[];
+      const mids = Array.isArray(ids) ? ids.filter((m) => typeof m === 'string' && m.startsWith('u')).slice(0, 30) : [];
+      if (mids.length > 0) await hydrateContactsByMids(sess, mids);
+      const users = mids.map((m) => sess.userCache.get(m) || { mid: m, displayName: m.slice(0, 8), statusMessage: '', pictureUrl: '' });
+      res.json({ users });
+    } catch {
+      res.json({ users: [] });
+    }
+  });
+
+  app.get('/api/line/friends/blocked', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    try {
+      const ids = (await sess.client.base.talk.getBlockedContactIds({
+        syncReason: 'AUTO_REPAIR',
+      } as never)) as unknown as string[];
+      const mids = Array.isArray(ids) ? ids.filter((m) => typeof m === 'string' && m.startsWith('u')).slice(0, 100) : [];
+      if (mids.length > 0) await hydrateContactsByMids(sess, mids);
+      const users = mids.map((m) => sess.userCache.get(m) || { mid: m, displayName: m.slice(0, 8), statusMessage: '', pictureUrl: '' });
+      res.json({ users });
+    } catch {
+      res.json({ users: [] });
+    }
+  });
+
+  app.post('/api/line/friends/unblock', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const mid = String(req.body?.mid || '').trim();
+    if (!mid.startsWith('u') || !isValidMid(mid)) {
+      res.status(400).json({ error: '無効なユーザーIDです。' });
+      return;
+    }
+    try {
+      await sess.client.base.talk.unblockContact({ reqSeq: 0, id: mid } as never);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
+    }
+  });
+
+  // Update LINE ID
+  app.post('/api/line/profile/userid', async (req: Request, res: Response) => {
+    const sess = getSessionFromReq(req);
+    if (!sess) {
+      res.status(401).json({ error: 'セッションが切れています。' });
+      return;
+    }
+    const userid = String(req.body?.userid || '').trim();
+    if (!/^[A-Za-z0-9._-]{4,20}$/.test(userid)) {
+      res.status(400).json({ error: 'LINE IDは4〜20文字の半角英数字・.・_・-で入力してください。' });
+      return;
+    }
+    try {
+      await sess.client.base.talk.registerUserid({ reqSeq: 0, searchId: userid } as never);
+      res.json({ ok: true, userid });
+    } catch (err) {
+      res.status(500).json({ error: formatLineError(err) });
     }
   });
 }

@@ -179,12 +179,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const handleTwitterShare = () => {
     const text =
       shareType === 'track' && currentTrack
-        ? `🎵「${currentTrack.title} - ${currentTrack.artist}」をKaito Musicで聴こう！ #KaitoMusic`
-        : `🎶 プレイリストをKaito Musicで共有しました！ #KaitoMusic`;
-    const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(
-      text
-    )}&url=${encodeURIComponent(shareUrl)}`;
-    window.open(url, '_blank');
+        ? `🎵「${currentTrack.title} - ${currentTrack.artist}」をKaito Musicで聴こう！ #KaitoMusic\n${shareUrl}`
+        : `🎶 プレイリストをKaito Musicで共有しました！ #KaitoMusic\n${shareUrl}`;
+    copyText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
   };
 
   const handleLineShare = () => {
@@ -192,8 +191,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       shareType === 'track' && currentTrack
         ? `「${currentTrack.title}」をKaito Musicで聴いてみて！\n${shareUrl}`
         : `プレイリストを共有します！\n${shareUrl}`;
-    const url = `https://line.me/R/msg/text/?${encodeURIComponent(text)}`;
-    window.open(url, '_blank');
+    copyText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
   };
 
   const handleDiscordCopy = () => {

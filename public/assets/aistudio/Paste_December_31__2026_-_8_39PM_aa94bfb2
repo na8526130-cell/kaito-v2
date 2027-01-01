@@ -1,0 +1,2009 @@
+{
+  "clientStats": {
+    "nav:TTFB": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 200,
+      "maxMs": 200,
+      "lastMs": 200
+    },
+    "nav:DOMReady": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 460,
+      "maxMs": 460,
+      "lastMs": 460
+    },
+    "GET /cdn.cloudbatata.com/json/server_maintain.json": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 27,
+      "maxMs": 27,
+      "lastMs": 27
+    },
+    "GET /cloudmoon/api/web/guest_ad": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 927,
+      "maxMs": 927,
+      "lastMs": 927
+    },
+    "GET /cloudmoon/api/game/record": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 981,
+      "maxMs": 981,
+      "lastMs": 981
+    },
+    "GET /cloudmoon/api/game/category": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 1366,
+      "maxMs": 1366,
+      "lastMs": 1366
+    },
+    "GET /cloudmoon/api/game/server_list": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 1364,
+      "maxMs": 1364,
+      "lastMs": 1364
+    },
+    "GET /cloudmoon/api/game/guest_list": {
+      "count": 1,
+      "errors": 1,
+      "totalMs": 15001,
+      "maxMs": 15001,
+      "lastMs": 15001
+    },
+    "POST /cloudmoon/api/login/pwd": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 1335,
+      "maxMs": 1335,
+      "lastMs": 1335
+    },
+    "GET /cloudmoon/api/user/info": {
+      "count": 1,
+      "errors": 0,
+      "totalMs": 1042,
+      "maxMs": 1042,
+      "lastMs": 1042
+    },
+    "res:/cloudgame-icon/icon_for_you.svg": {
+      "count": 1,
+      "errors": 1,
+      "totalMs": 4230,
+      "maxMs": 4230,
+      "lastMs": 4230
+    },
+    "GET /cloudmoon/api/phone/list": {
+      "count": 2,
+      "errors": 0,
+      "totalMs": 10563,
+      "maxMs": 7526,
+      "lastMs": 3037
+    }
+  },
+  "clientLogs": [
+    {
+      "ts": "20:38:11.174",
+      "level": "info",
+      "cat": "nav",
+      "msg": "TTFB=200ms, DOM=460ms, Load=582ms",
+      "ms": 582,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:11.331",
+      "level": "info",
+      "cat": "fetch",
+      "msg": "GET /cdn.cloudbatata.com/json/server_maintain.json -> 200",
+      "ms": 27,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:12.245",
+      "level": "info",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/web/guest_ad?device_type=web&query_uuid=22ae34fe-f947-49cb-b -> 200",
+      "ms": 927,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:12.284",
+      "level": "info",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/game/record?select_server=3&device_type=web&query_uuid=926d -> 200",
+      "ms": 981,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:12.285",
+      "level": "warn",
+      "cat": "api-code",
+      "msg": "GET /cloudmoon/api/game/record?select_server=3&device_type=web&query_uuid=926d code=40002 ",
+      "ms": 981,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:12.667",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/game/category?device_type=web&query_uuid=ca2890c1-09b8-43a4-a -> 200",
+      "ms": 1366,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:12.668",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/game/server_list?device_type=web&query_uuid=a85b8014-de15-4b88-9 -> 200",
+      "ms": 1364,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:26.306",
+      "level": "error",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/game/guest_list?device_type=web&query_uuid=0a1f5be7-aa59-4b1a-b FAILED: Fetch is aborted",
+      "ms": 15001,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:26.312",
+      "level": "error",
+      "cat": "promise",
+      "msg": "Fetch is aborted",
+      "ms": null,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:26.312",
+      "level": "error",
+      "cat": "promise",
+      "msg": "Fetch is aborted",
+      "ms": null,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:51.903",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "POST /cloudmoon/api/login/pwd?device_type=web&query_uuid=dae55a2a-40c4-4cca-a -> 200",
+      "ms": 1335,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:52.948",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/user/info?device_type=web&query_uuid=b9c44e3e-2a10-4fbd-8 -> 200",
+      "ms": 1042,
+      "extra": ""
+    },
+    {
+      "ts": "20:38:56.158",
+      "level": "warn",
+      "cat": "res:img",
+      "msg": "/cloudgame-icon/icon_for_you.svg",
+      "ms": 4230,
+      "extra": ""
+    },
+    {
+      "ts": "20:39:00.477",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/phone/list?device_type=web&query_uuid=947924f0-0f06-443b-9 -> 200",
+      "ms": 7526,
+      "extra": ""
+    },
+    {
+      "ts": "20:39:00.989",
+      "level": "warn",
+      "cat": "fetch",
+      "msg": "GET /cloudmoon/api/phone/list?device_type=web&query_uuid=224301eb-152b-4241-b -> 200",
+      "ms": 3037,
+      "extra": ""
+    }
+  ],
+  "serverSummary": {
+    "ok": true,
+    "prewarm": {
+      "state": "idle",
+      "started_at": 0,
+      "completed_at": 0,
+      "elapsed_ms": 0,
+      "warmed_items": 0,
+      "last_error": ""
+    },
+    "caches": {
+      "html": 2,
+      "api": 52,
+      "asset": 196,
+      "active_sessions": 23
+    },
+    "stats": [
+      {
+        "endpoint": "api:web/ad",
+        "count": 13768,
+        "errors": 588,
+        "rate_limits": 0,
+        "avg_ms": 546,
+        "max_ms": 9739,
+        "last_ms": 422,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:phone/list",
+        "count": 7092,
+        "errors": 537,
+        "rate_limits": 11,
+        "avg_ms": 907,
+        "max_ms": 9635,
+        "last_ms": 636,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:ad/gpt_reward",
+        "count": 14148,
+        "errors": 436,
+        "rate_limits": 0,
+        "avg_ms": 436,
+        "max_ms": 8509,
+        "last_ms": 654,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/record",
+        "count": 1237,
+        "errors": 259,
+        "rate_limits": 0,
+        "avg_ms": 1741,
+        "max_ms": 9504,
+        "last_ms": 1836,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.cloudmoon.cloudbatata.com"
+      },
+      {
+        "endpoint": "api:game/recommend",
+        "count": 802,
+        "errors": 246,
+        "rate_limits": 0,
+        "avg_ms": 2310,
+        "max_ms": 9589,
+        "last_ms": 175,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/list",
+        "count": 441,
+        "errors": 224,
+        "rate_limits": 0,
+        "avg_ms": 3998,
+        "max_ms": 9469,
+        "last_ms": 9005,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "ws:connect",
+        "count": 185,
+        "errors": 144,
+        "rate_limits": 0,
+        "avg_ms": 5213,
+        "max_ms": 7353,
+        "last_ms": 7003,
+        "last_status": null,
+        "last_error": "TimeoutError",
+        "last_host": "coordinator-sgp-cf.prod.nenly.cn"
+      },
+      {
+        "endpoint": "api:phone/connect",
+        "count": 1468,
+        "errors": 57,
+        "rate_limits": 6,
+        "avg_ms": 1333,
+        "max_ms": 11448,
+        "last_ms": 3362,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/guest_list",
+        "count": 81,
+        "errors": 46,
+        "rate_limits": 0,
+        "avg_ms": 5053,
+        "max_ms": 9064,
+        "last_ms": 9064,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/info",
+        "count": 362,
+        "errors": 35,
+        "rate_limits": 0,
+        "avg_ms": 1437,
+        "max_ms": 9002,
+        "last_ms": 7972,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:user/info",
+        "count": 313,
+        "errors": 34,
+        "rate_limits": 0,
+        "avg_ms": 953,
+        "max_ms": 9009,
+        "last_ms": 761,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:web/guest_ad",
+        "count": 96,
+        "errors": 25,
+        "rate_limits": 0,
+        "avg_ms": 2366,
+        "max_ms": 9026,
+        "last_ms": 714,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.cloudmoon.cloudbatata.com"
+      },
+      {
+        "endpoint": "api:phone/action",
+        "count": 830,
+        "errors": 23,
+        "rate_limits": 0,
+        "avg_ms": 460,
+        "max_ms": 8654,
+        "last_ms": 1191,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:login/pwd",
+        "count": 91,
+        "errors": 12,
+        "rate_limits": 0,
+        "avg_ms": 1036,
+        "max_ms": 7702,
+        "last_ms": 942,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "page:asset",
+        "count": 131,
+        "errors": 11,
+        "rate_limits": 0,
+        "avg_ms": 900,
+        "max_ms": 18646,
+        "last_ms": 42,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "web.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:web/sid",
+        "count": 415,
+        "errors": 9,
+        "rate_limits": 0,
+        "avg_ms": 430,
+        "max_ms": 9687,
+        "last_ms": 183,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:phone/disconnect",
+        "count": 68,
+        "errors": 6,
+        "rate_limits": 0,
+        "avg_ms": 1346,
+        "max_ms": 8202,
+        "last_ms": 951,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/category",
+        "count": 58,
+        "errors": 4,
+        "rate_limits": 0,
+        "avg_ms": 810,
+        "max_ms": 8247,
+        "last_ms": 1026,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.cloudmoon.cloudbatata.com"
+      },
+      {
+        "endpoint": "api:game/server_list",
+        "count": 61,
+        "errors": 3,
+        "rate_limits": 0,
+        "avg_ms": 646,
+        "max_ms": 8246,
+        "last_ms": 1048,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.cloudmoon.cloudbatata.com"
+      },
+      {
+        "endpoint": "api:game/simple_list",
+        "count": 8,
+        "errors": 3,
+        "rate_limits": 0,
+        "avg_ms": 2373,
+        "max_ms": 8221,
+        "last_ms": 901,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:web/game_config",
+        "count": 356,
+        "errors": 2,
+        "rate_limits": 0,
+        "avg_ms": 258,
+        "max_ms": 9002,
+        "last_ms": 178,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "asset:_app",
+        "count": 156,
+        "errors": 1,
+        "rate_limits": 0,
+        "avg_ms": 187,
+        "max_ms": 8379,
+        "last_ms": 97,
+        "last_status": 200,
+        "last_error": "ConnectTimeout",
+        "last_host": "web.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "api:game/category_info",
+        "count": 7,
+        "errors": 1,
+        "rate_limits": 0,
+        "avg_ms": 1628,
+        "max_ms": 8229,
+        "last_ms": 1243,
+        "last_status": 200,
+        "last_error": "ReadTimeout",
+        "last_host": "https://api.prod.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "runsite:asset",
+        "count": 34,
+        "errors": 0,
+        "rate_limits": 0,
+        "avg_ms": 471,
+        "max_ms": 11957,
+        "last_ms": 64,
+        "last_status": 200,
+        "last_error": "",
+        "last_host": "web.cloudmoonapp.com"
+      },
+      {
+        "endpoint": "page:html",
+        "count": 14,
+        "errors": 0,
+        "rate_limits": 0,
+        "avg_ms": 2646,
+        "max_ms": 11086,
+        "last_ms": 1834,
+        "last_status": 200,
+        "last_error": "",
+        "last_host": "web.cloudmoonapp.com"
+      }
+    ],
+    "logs": [
+      {
+        "id": 7076,
+        "ts": 1798717059.026375,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 2635,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7077,
+        "ts": 1798717059.1055036,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 2681,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7078,
+        "ts": 1798717059.1059444,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1492,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7079,
+        "ts": 1798717062.5880105,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/connect",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 3341,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7080,
+        "ts": 1798717064.04091,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/record",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1194,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7081,
+        "ts": 1798717068.8768606,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1353,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7082,
+        "ts": 1798717068.8773205,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1344,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7083,
+        "ts": 1798717071.4064205,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1193,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7084,
+        "ts": 1798717079.7155797,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 8205,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 176290 bytes received. See h"
+        }
+      },
+      {
+        "id": 7085,
+        "ts": 1798717079.717558,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "user/info",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 8206,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 2778 bytes received. See htt"
+        }
+      },
+      {
+        "id": 7086,
+        "ts": 1798717079.7277079,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 8202,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 229 out of 229 bytes receive"
+        }
+      },
+      {
+        "id": 7087,
+        "ts": 1798717080.2793121,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 8201,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 37 out of 37 bytes received."
+        }
+      },
+      {
+        "id": 7088,
+        "ts": 1798717080.9847648,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 8229,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 37 out of 37 bytes received."
+        }
+      },
+      {
+        "id": 7089,
+        "ts": 1798717081.184769,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 7713,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7090,
+        "ts": 1798717081.431162,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "user/info",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1713,
+          "attempt": 2
+        }
+      },
+      {
+        "id": 7091,
+        "ts": 1798717082.3731785,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 2645,
+          "attempt": 2
+        }
+      },
+      {
+        "id": 7092,
+        "ts": 1798717082.5885715,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 7386,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7093,
+        "ts": 1798717082.5890894,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 7019,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7094,
+        "ts": 1798717082.589423,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 6173,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7095,
+        "ts": 1798717082.5897844,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 5957,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7096,
+        "ts": 1798717082.5901089,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/record",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 5086,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7097,
+        "ts": 1798717082.6213336,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 3104,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7098,
+        "ts": 1798717082.6513648,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1239,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7099,
+        "ts": 1798717083.8774493,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 3598,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3597 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7100,
+        "ts": 1798717083.8775542,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "elapsed_ms": 11800,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3597 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7101,
+        "ts": 1798717084.5262532,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 3541,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3540 milliseconds with 38 out of 38 bytes received."
+        }
+      },
+      {
+        "id": 7102,
+        "ts": 1798717084.526311,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "elapsed_ms": 11771,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3540 milliseconds with 38 out of 38 bytes received."
+        }
+      },
+      {
+        "id": 7103,
+        "ts": 1798717086.8464863,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 6667,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7104,
+        "ts": 1798717086.8470554,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 6211,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7105,
+        "ts": 1798717088.25353,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/connect",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 2804,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7106,
+        "ts": 1798717088.7217848,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 9006,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9002 milliseconds with 183745 bytes received. See h"
+        }
+      },
+      {
+        "id": 7107,
+        "ts": 1798717088.7218506,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "elapsed_ms": 17211,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9002 milliseconds with 183745 bytes received. See h"
+        }
+      },
+      {
+        "id": 7108,
+        "ts": 1798717088.9226975,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 7190,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7109,
+        "ts": 1798717089.0158978,
+        "level": "info",
+        "category": "api",
+        "event": "reward_cooldown",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "code": 80002,
+          "elapsed_ms": 181
+        }
+      },
+      {
+        "id": 7110,
+        "ts": 1798717091.9586158,
+        "level": "info",
+        "category": "api",
+        "event": "reward_cooldown",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "code": 80002,
+          "elapsed_ms": 1907
+        }
+      },
+      {
+        "id": 7111,
+        "ts": 1798717092.0150871,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1788,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7112,
+        "ts": 1798717092.022403,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1739,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7113,
+        "ts": 1798717092.1165054,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1016,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7114,
+        "ts": 1798717092.480636,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/category",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1026,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7115,
+        "ts": 1798717092.5056064,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/server_list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1048,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7116,
+        "ts": 1798717092.589749,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1034,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7117,
+        "ts": 1798717092.6057572,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1148,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7118,
+        "ts": 1798717099.6875787,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/guest_list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8231,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8228 milliseconds with 179640 bytes received. See h"
+        }
+      },
+      {
+        "id": 7119,
+        "ts": 1798717100.1641839,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/connect",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 9882,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7120,
+        "ts": 1798717100.1647227,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 8141,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7121,
+        "ts": 1798717100.1650515,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 8064,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7122,
+        "ts": 1798717102.7486458,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8231,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8210 milliseconds with 229 out of 229 bytes receive"
+        }
+      },
+      {
+        "id": 7123,
+        "ts": 1798717102.7884574,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 7603,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7124,
+        "ts": 1798717102.831051,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 7082,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7125,
+        "ts": 1798717102.8499808,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 6440,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7126,
+        "ts": 1798717102.9484541,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 6126,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7127,
+        "ts": 1798717102.9634361,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 5444,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7128,
+        "ts": 1798717102.964198,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 5433,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7129,
+        "ts": 1798717103.0044923,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 2826,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7130,
+        "ts": 1798717103.1171954,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/record",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 2739,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7131,
+        "ts": 1798717103.1858995,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/record",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1836,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7132,
+        "ts": 1798717103.3292093,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "user/info",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 1958,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7133,
+        "ts": 1798717106.2957842,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 3547,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3537 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7134,
+        "ts": 1798717106.2958472,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "elapsed_ms": 11778,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3537 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7135,
+        "ts": 1798717108.7517815,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/guest_list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 9064,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9062 milliseconds with 218639 bytes received. See h"
+        }
+      },
+      {
+        "id": 7136,
+        "ts": 1798717108.7518284,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "GET",
+          "path": "game/guest_list",
+          "elapsed_ms": 17295,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9062 milliseconds with 218639 bytes received. See h"
+        }
+      },
+      {
+        "id": 7137,
+        "ts": 1798717109.578488,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8202,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 155073 bytes received. See h"
+        }
+      },
+      {
+        "id": 7138,
+        "ts": 1798717109.8266811,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8202,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 694 out of 694 bytes receive"
+        }
+      },
+      {
+        "id": 7139,
+        "ts": 1798717110.4504285,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8202,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 229 out of 229 bytes receive"
+        }
+      },
+      {
+        "id": 7140,
+        "ts": 1798717110.7933602,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "web/sid",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 9080,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7141,
+        "ts": 1798717110.7953289,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 7262,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7142,
+        "ts": 1798717110.7959952,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 7219,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7143,
+        "ts": 1798717111.3793557,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.geometry.today",
+          "status": 200,
+          "elapsed_ms": 862,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7144,
+        "ts": 1798717113.0135872,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/info",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8203,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 3522 bytes received. See htt"
+        }
+      },
+      {
+        "id": 7145,
+        "ts": 1798717113.6993134,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8203,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 694 out of 694 bytes receive"
+        }
+      },
+      {
+        "id": 7146,
+        "ts": 1798717114.0531464,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 3602,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3601 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7147,
+        "ts": 1798717114.0532134,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "elapsed_ms": 11805,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3601 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7148,
+        "ts": 1798717114.2355673,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8203,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7149,
+        "ts": 1798717114.3524766,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8202,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8201 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7150,
+        "ts": 1798717114.3683622,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8201,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8200 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7151,
+        "ts": 1798717114.626104,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "elapsed_ms": 8207,
+          "attempt": 1,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 8205 milliseconds with 694 out of 694 bytes receive"
+        }
+      },
+      {
+        "id": 7152,
+        "ts": 1798717114.940871,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 6182,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7153,
+        "ts": 1798717114.9426746,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 4146,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7154,
+        "ts": 1798717114.9438052,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 4146,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7155,
+        "ts": 1798717114.9449694,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "web/ad",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 4147,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7156,
+        "ts": 1798717114.9456155,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "web/game_config",
+          "host": "https://api.cloudmoon.cloudbatata.com",
+          "status": 200,
+          "elapsed_ms": 3985,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7157,
+        "ts": 1798717114.946428,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.geometry.today",
+          "status": 200,
+          "elapsed_ms": 320,
+          "attempt": 2
+        }
+      },
+      {
+        "id": 7158,
+        "ts": 1798717117.8313813,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 3595,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3593 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7159,
+        "ts": 1798717117.8314583,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "elapsed_ms": 11799,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3593 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7160,
+        "ts": 1798717117.949644,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 3596,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3593 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7161,
+        "ts": 1798717117.9504073,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "elapsed_ms": 11800,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3593 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7162,
+        "ts": 1798717117.9648635,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 3596,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3595 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7163,
+        "ts": 1798717117.9649289,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "elapsed_ms": 11798,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 3595 milliseconds with 0 bytes received. See https:"
+        }
+      },
+      {
+        "id": 7164,
+        "ts": 1798717118.3120413,
+        "level": "info",
+        "category": "api",
+        "event": "reward_cooldown",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.geometry.today",
+          "status": 200,
+          "code": 80002,
+          "elapsed_ms": 168
+        }
+      },
+      {
+        "id": 7165,
+        "ts": 1798717118.5845675,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 9005,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9001 milliseconds with 170224 bytes received. See h"
+        }
+      },
+      {
+        "id": 7166,
+        "ts": 1798717118.584637,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "GET",
+          "path": "game/list",
+          "elapsed_ms": 17208,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9001 milliseconds with 170224 bytes received. See h"
+        }
+      },
+      {
+        "id": 7167,
+        "ts": 1798717118.8309026,
+        "level": "warning",
+        "category": "api",
+        "event": "api_exc_retry",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "elapsed_ms": 9004,
+          "attempt": 2,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9001 milliseconds with 694 out of 694 bytes receive"
+        }
+      },
+      {
+        "id": 7168,
+        "ts": 1798717118.8309705,
+        "level": "error",
+        "category": "api",
+        "event": "api_failed",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "elapsed_ms": 17206,
+          "reason": "ReadTimeout: Failed to perform, curl: (28) Operation timed out after 9001 milliseconds with 694 out of 694 bytes receive"
+        }
+      },
+      {
+        "id": 7169,
+        "ts": 1798717120.986301,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "game/info",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 7972,
+          "attempt": 2
+        }
+      },
+      {
+        "id": 7170,
+        "ts": 1798717120.9870505,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "GET",
+          "path": "phone/list",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 7287,
+          "attempt": 2
+        }
+      },
+      {
+        "id": 7171,
+        "ts": 1798717121.854936,
+        "level": "info",
+        "category": "api",
+        "event": "reward_cooldown",
+        "details": {
+          "method": "POST",
+          "path": "ad/gpt_reward",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "code": 80002,
+          "elapsed_ms": 177
+        }
+      },
+      {
+        "id": 7172,
+        "ts": 1798717123.4112172,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/connect",
+          "host": "https://api.prod.geometry.today",
+          "status": 200,
+          "elapsed_ms": 3062,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7173,
+        "ts": 1798717125.3763669,
+        "level": "warning",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/connect",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 3362,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7174,
+        "ts": 1798717131.408101,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "phone/action",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 1191,
+          "attempt": 1
+        }
+      },
+      {
+        "id": 7175,
+        "ts": 1798717131.6481822,
+        "level": "info",
+        "category": "api",
+        "event": "api_slow_or_failover",
+        "details": {
+          "method": "POST",
+          "path": "login/pwd",
+          "host": "https://api.prod.cloudmoonapp.com",
+          "status": 200,
+          "elapsed_ms": 942,
+          "attempt": 1
+        }
+      }
+    ]
+  }
+}

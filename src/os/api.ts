@@ -1,11 +1,13 @@
 import type {
   OsDeviceMode,
   OsDraft,
+  OsInviteCode,
   OsLogEntry,
   OsReport,
   OsRole,
   OsStats,
   OsStoreApp,
+  OsSystemSettings,
   OsUser,
   OsWorkspaceSettings,
 } from './types';
@@ -142,6 +144,7 @@ export async function registerUser(
   userId: string,
   username: string,
   password: string,
+  inviteCode?: string,
 ): Promise<{ token: string; user: OsUser; totalUsers: number }> {
   if (getSupabaseConfig()) {
     return await callSupabaseRpc('kaito_register', {
@@ -152,7 +155,7 @@ export async function registerUser(
   }
   return await callServer('/api/os/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ userId, username, password }),
+    body: JSON.stringify({ userId, username, password, ...(inviteCode ? { inviteCode } : {}) }),
   });
 }
 
@@ -296,6 +299,13 @@ export async function saveDraft(token: string, draft: Omit<OsDraft, 'updatedAt'>
   return await callServer('/api/os/drafts', { method: 'POST', body: JSON.stringify(draft) }, token);
 }
 
+export async function deleteDraft(token: string, draftId: string): Promise<void> {
+  if (getSupabaseConfig()) {
+    return;
+  }
+  await callServer(`/api/os/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' }, token);
+}
+
 export async function submitReport(
   token: string,
   payload: { targetType: 'app' | 'user' | 'content' | 'other'; targetId: string; reason: string },
@@ -361,7 +371,13 @@ export async function ownerListUsers(token: string): Promise<OsUser[]> {
 export async function ownerUpdateUser(
   token: string,
   userId: string,
-  payload: { role?: Exclude<OsRole, 'owner'>; banned?: boolean; banReason?: string; addWarning?: boolean },
+  payload: {
+    role?: Exclude<OsRole, 'owner'>;
+    banned?: boolean;
+    banReason?: string;
+    addWarning?: boolean;
+    suspendedHours?: number;
+  },
 ): Promise<void> {
   if (getSupabaseConfig()) {
     await callSupabaseRpc('kaito_owner_update_user', {
@@ -379,4 +395,68 @@ export async function ownerUpdateUser(
     { method: 'PATCH', body: JSON.stringify(payload) },
     token,
   );
+}
+
+export async function ownerForceLogout(token: string, userId: string): Promise<{ revoked: number }> {
+  return await callServer(
+    `/api/os/owner/users/${encodeURIComponent(userId)}/force-logout`,
+    { method: 'POST' },
+    token,
+  );
+}
+
+export async function ownerUpdateAppStatus(
+  token: string,
+  appId: string,
+  reviewStatus: 'approved' | 'hidden' | 'rejected',
+  reviewNote = '',
+): Promise<void> {
+  await callServer(
+    `/api/os/owner/apps/${encodeURIComponent(appId)}`,
+    { method: 'PATCH', body: JSON.stringify({ reviewStatus, reviewNote }) },
+    token,
+  );
+}
+
+export async function listAllStoreAppsForMod(token: string): Promise<OsStoreApp[]> {
+  const data = await callServer<{ apps: OsStoreApp[] }>('/api/os/apps?all=1&sort=new', {}, token);
+  return data.apps || [];
+}
+
+export async function ownerGetSettings(token: string): Promise<OsSystemSettings> {
+  const data = await callServer<{ settings: OsSystemSettings }>('/api/os/owner/settings', {}, token);
+  return data.settings;
+}
+
+export async function ownerUpdateSettings(
+  token: string,
+  payload: Partial<OsSystemSettings>,
+): Promise<OsSystemSettings> {
+  const data = await callServer<{ settings: OsSystemSettings }>(
+    '/api/os/owner/settings',
+    { method: 'PATCH', body: JSON.stringify(payload) },
+    token,
+  );
+  return data.settings;
+}
+
+export async function ownerListInvites(token: string): Promise<OsInviteCode[]> {
+  const data = await callServer<{ invites: OsInviteCode[] }>('/api/os/owner/invites', {}, token);
+  return data.invites || [];
+}
+
+export async function ownerCreateInvite(
+  token: string,
+  payload: { maxUses: number; note: string },
+): Promise<OsInviteCode> {
+  const data = await callServer<{ invite: OsInviteCode }>(
+    '/api/os/owner/invites',
+    { method: 'POST', body: JSON.stringify(payload) },
+    token,
+  );
+  return data.invite;
+}
+
+export async function ownerRevokeInvite(token: string, code: string): Promise<void> {
+  await callServer(`/api/os/owner/invites/${encodeURIComponent(code)}`, { method: 'DELETE' }, token);
 }

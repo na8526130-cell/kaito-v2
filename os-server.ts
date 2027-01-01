@@ -17,6 +17,7 @@ interface OsUserRecord {
   role: OsRole;
   banned: boolean;
   banReason: string;
+  suspendedUntil?: string;
   warningCount: number;
   preferredMode: OsDeviceMode | null;
   workspaceJson: Record<string, unknown>;
@@ -42,7 +43,7 @@ interface OsAppRecord {
   icon: string;
   code: string;
   isAdult: boolean;
-  reviewStatus: 'approved' | 'rejected';
+  reviewStatus: 'approved' | 'rejected' | 'hidden';
   reviewNote: string;
   downloads: number;
   createdAt: string;
@@ -126,6 +127,23 @@ interface OsLogRecord {
   createdAt: string;
 }
 
+interface OsInviteRecord {
+  code: string;
+  createdBy: string;
+  createdAt: string;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
+  note: string;
+}
+
+interface OsSystemSettings {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  disabledApps: string[];
+  inviteOnly: boolean;
+}
+
 interface OsDatabase {
   users: OsUserRecord[];
   sessions: OsSessionRecord[];
@@ -138,6 +156,8 @@ interface OsDatabase {
   links: OsLinkPageRecord[];
   reports: OsReportRecord[];
   logs: OsLogRecord[];
+  invites: OsInviteRecord[];
+  settings: OsSystemSettings;
 }
 
 const DB_DIR = path.resolve(process.cwd(), 'data');
@@ -146,6 +166,15 @@ const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_LOGS = 500;
 const MAX_DROP_BYTES = 5 * 1024 * 1024;
 const OWNER_USER_ID_LOWER = 'kaito';
+
+function defaultSettings(): OsSystemSettings {
+  return {
+    maintenanceMode: false,
+    maintenanceMessage: '現在メンテナンス中です。しばらくしてから再度お試しください。',
+    disabledApps: [],
+    inviteOnly: false,
+  };
+}
 
 function emptyDb(): OsDatabase {
   return {
@@ -160,6 +189,8 @@ function emptyDb(): OsDatabase {
     links: [],
     reports: [],
     logs: [],
+    invites: [],
+    settings: defaultSettings(),
   };
 }
 
@@ -173,6 +204,7 @@ function loadDb(): OsDatabase {
     }
     if (fs.existsSync(DB_FILE)) {
       const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as Partial<OsDatabase>;
+      const rawSet = (raw.settings && typeof raw.settings === 'object' ? raw.settings : {}) as Partial<OsSystemSettings>;
       dbCache = {
         users: Array.isArray(raw.users) ? raw.users : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
@@ -185,6 +217,18 @@ function loadDb(): OsDatabase {
         links: Array.isArray(raw.links) ? raw.links : [],
         reports: Array.isArray(raw.reports) ? raw.reports : [],
         logs: Array.isArray(raw.logs) ? raw.logs : [],
+        invites: Array.isArray(raw.invites) ? raw.invites : [],
+        settings: {
+          maintenanceMode: Boolean(rawSet.maintenanceMode),
+          maintenanceMessage:
+            typeof rawSet.maintenanceMessage === 'string' && rawSet.maintenanceMessage.trim()
+              ? rawSet.maintenanceMessage.trim().slice(0, 200)
+              : defaultSettings().maintenanceMessage,
+          disabledApps: Array.isArray(rawSet.disabledApps)
+            ? rawSet.disabledApps.filter((x): x is string => typeof x === 'string')
+            : [],
+          inviteOnly: Boolean(rawSet.inviteOnly),
+        },
       };
       return dbCache;
     }
@@ -262,12 +306,19 @@ function sanitizeUser(u: OsUserRecord) {
     role: u.role,
     banned: u.banned,
     banReason: u.banReason,
+    suspendedUntil: u.suspendedUntil || '',
     warningCount: u.warningCount,
     preferredMode: u.preferredMode,
     workspaceJson: u.workspaceJson || {},
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt,
   };
+}
+
+function isUserSuspended(u: OsUserRecord): boolean {
+  if (!u.suspendedUntil) return false;
+  const ts = Date.parse(u.suspendedUntil);
+  return Number.isFinite(ts) && ts > Date.now();
 }
 
 function isValidUserId(raw: string): boolean {
@@ -382,7 +433,7 @@ function getAuthenticatedUser(req: Request): OsUserRecord | null {
   const session = db.sessions.find((s) => s.tokenHash === h && s.expiresAt > now);
   if (!session) return null;
   const user = db.users.find((u) => u.userIdLower === session.userIdLower);
-  if (!user || user.banned) return null;
+  if (!user || user.banned || isUserSuspended(user)) return null;
   return user;
 }
 
@@ -436,6 +487,29 @@ function createExtractiveSummary(text: string, maxSentences = 3): string {
 }
 
 export function registerOsRoutes(app: Express): void {
+  // Enforce maintenance mode on mutating OS endpoints for non-owner/admin users
+  app.use((req: Request, res: Response, next) => {
+    if (
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      req.method !== 'OPTIONS' &&
+      req.path.startsWith('/api/os/') &&
+      !req.path.startsWith('/api/os/auth/') &&
+      !req.path.startsWith('/api/os/owner/') &&
+      !req.path.startsWith('/api/os/mod/')
+    ) {
+      const db = loadDb();
+      if (db.settings.maintenanceMode) {
+        const actor = getAuthenticatedUser(req);
+        if (!actor || (actor.role !== 'owner' && actor.role !== 'admin')) {
+          res.status(503).json({ error: db.settings.maintenanceMessage });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   // Public status + real registered user count (zero fake numbers)
   app.get('/api/os/stats', (_req: Request, res: Response) => {
     const db = loadDb();
@@ -447,6 +521,10 @@ export function registerOsRoutes(app: Express): void {
       totalApps: db.apps.filter((a) => a.reviewStatus === 'approved').length,
       ownerClaimed,
       supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
+      maintenanceMode: db.settings.maintenanceMode,
+      maintenanceMessage: db.settings.maintenanceMessage,
+      disabledApps: db.settings.disabledApps,
+      inviteOnly: db.settings.inviteOnly,
     });
   });
 
@@ -487,6 +565,21 @@ export function registerOsRoutes(app: Express): void {
     }
 
     const role: OsRole = userIdLower === OWNER_USER_ID_LOWER ? 'owner' : 'user';
+    if (role !== 'owner' && db.settings.maintenanceMode) {
+      res.status(503).json({ error: db.settings.maintenanceMessage });
+      return;
+    }
+    const rawInvite = String(req.body?.inviteCode || '').trim().toUpperCase();
+    if (role !== 'owner' && (db.settings.inviteOnly || rawInvite)) {
+      const invite = db.invites.find((iv) => iv.code.toUpperCase() === rawInvite && iv.active);
+      if (!invite || (invite.maxUses > 0 && invite.usedCount >= invite.maxUses)) {
+        res.status(403).json({ error: '有効な招待コードを入力してください。' });
+        return;
+      }
+      invite.usedCount += 1;
+      addLog(db, userId, 'invite_use', invite.code, `使用回数 ${invite.usedCount}/${invite.maxUses || '∞'}`);
+    }
+
     const nowIso = new Date().toISOString();
     const user: OsUserRecord = {
       userId,
@@ -572,11 +665,23 @@ export function registerOsRoutes(app: Express): void {
       }
     }
 
+    if (db.settings.maintenanceMode && user.role !== 'owner' && user.role !== 'admin') {
+      res.status(503).json({ error: db.settings.maintenanceMessage });
+      return;
+    }
+
     if (user.banned) {
       res.status(403).json({
         error: user.banReason
           ? `このアカウントは利用停止されています（理由: ${user.banReason}）。`
           : 'このアカウントは利用停止されています。',
+      });
+      return;
+    }
+
+    if (isUserSuspended(user)) {
+      res.status(403).json({
+        error: `このアカウントは一時停止中です（解除予定: ${new Date(user.suspendedUntil!).toLocaleString('ja-JP')}）。`,
       });
       return;
     }
@@ -750,6 +855,29 @@ export function registerOsRoutes(app: Express): void {
       });
     }
     addLog(db, user.userId, 'draft_save', id, name);
+    saveDb(db);
+    res.json({ ok: true, id });
+  });
+
+  app.delete('/api/os/drafts/:id', (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'ログインが必要です。' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    if (!id || !/^[A-Za-z0-9_-]{4,80}$/.test(id)) {
+      res.status(400).json({ error: '無効な下書きIDです。' });
+      return;
+    }
+    const db = loadDb();
+    const idx = db.drafts.findIndex((d) => d.id === id && d.authorIdLower === user.userIdLower);
+    if (idx === -1) {
+      res.status(404).json({ error: '下書きが見つかりません。' });
+      return;
+    }
+    const removed = db.drafts.splice(idx, 1)[0];
+    addLog(db, user.userId, 'draft_delete', id, removed.name);
     saveDb(db);
     res.json({ ok: true, id });
   });
@@ -1023,12 +1151,176 @@ export function registerOsRoutes(app: Express): void {
       }
       addLog(db, actor.userId, target.banned ? 'user_ban' : 'user_unban', target.userId, target.banReason);
     }
+    if (typeof req.body?.suspendedHours === 'number') {
+      const hrs = req.body.suspendedHours;
+      if (hrs <= 0) {
+        target.suspendedUntil = '';
+        addLog(db, actor.userId, 'user_unsuspend', target.userId, '一時停止解除');
+      } else {
+        const clamped = Math.min(hrs, 24 * 365);
+        target.suspendedUntil = new Date(Date.now() + clamped * 3600 * 1000).toISOString();
+        db.sessions = db.sessions.filter((s) => s.userIdLower !== target.userIdLower);
+        addLog(db, actor.userId, 'user_suspend', target.userId, `${clamped}時間停止`);
+      }
+    }
     if (req.body?.addWarning === true) {
       target.warningCount += 1;
       addLog(db, actor.userId, 'user_warn', target.userId, `警告累計 ${target.warningCount}`);
     }
     saveDb(db);
     res.json({ ok: true, user: sanitizeUser(target) });
+  });
+
+  // Force logout user (revoke all active sessions)
+  app.post('/api/os/owner/users/:userId/force-logout', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canManageUsers(actor.role)) {
+      res.status(403).json({ error: 'ユーザー管理はオーナー専用です。' });
+      return;
+    }
+    const db = loadDb();
+    const targetLower = String(req.params.userId || '').toLowerCase();
+    const target = db.users.find((u) => u.userIdLower === targetLower);
+    if (!target) {
+      res.status(404).json({ error: 'ユーザーが見つかりません。' });
+      return;
+    }
+    const before = db.sessions.length;
+    db.sessions = db.sessions.filter((s) => s.userIdLower !== targetLower);
+    const revoked = before - db.sessions.length;
+    addLog(db, actor.userId, 'force_logout', target.userId, `${revoked}セッション失効`);
+    saveDb(db);
+    res.json({ ok: true, revoked });
+  });
+
+  // Owner/Admin app review status update (approve / hidden / rejected)
+  app.patch('/api/os/owner/apps/:id', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canDeleteApps(actor.role)) {
+      res.status(403).json({ error: '権限がありません。' });
+      return;
+    }
+    const db = loadDb();
+    const appRec = db.apps.find((a) => a.id === req.params.id);
+    if (!appRec) {
+      res.status(404).json({ error: 'アプリが見つかりません。' });
+      return;
+    }
+    const nextStatus = String(req.body?.reviewStatus || '');
+    if (nextStatus !== 'approved' && nextStatus !== 'hidden' && nextStatus !== 'rejected') {
+      res.status(400).json({ error: '無効なステータスです。' });
+      return;
+    }
+    appRec.reviewStatus = nextStatus;
+    if (typeof req.body?.reviewNote === 'string') {
+      appRec.reviewNote = req.body.reviewNote.trim().slice(0, 300);
+    }
+    appRec.updatedAt = new Date().toISOString();
+    addLog(db, actor.userId, 'app_review', appRec.id, `${appRec.name} → ${nextStatus}`);
+    saveDb(db);
+    res.json({ ok: true, app: appRec });
+  });
+
+  // System settings (maintenance mode, disabled apps, inviteOnly)
+  app.get('/api/os/owner/settings', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canDeleteApps(actor.role)) {
+      res.status(403).json({ error: '権限がありません。' });
+      return;
+    }
+    const db = loadDb();
+    res.json({ settings: db.settings });
+  });
+
+  app.patch('/api/os/owner/settings', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canManageUsers(actor.role)) {
+      res.status(403).json({ error: 'システム設定の変更はオーナー専用です。' });
+      return;
+    }
+    const db = loadDb();
+    if (typeof req.body?.maintenanceMode === 'boolean') {
+      db.settings.maintenanceMode = req.body.maintenanceMode;
+      addLog(db, actor.userId, 'maintenance_toggle', 'system', req.body.maintenanceMode ? 'ON' : 'OFF');
+    }
+    if (typeof req.body?.maintenanceMessage === 'string') {
+      db.settings.maintenanceMessage = req.body.maintenanceMessage.trim().slice(0, 200) || defaultSettings().maintenanceMessage;
+    }
+    if (typeof req.body?.inviteOnly === 'boolean') {
+      db.settings.inviteOnly = req.body.inviteOnly;
+      addLog(db, actor.userId, 'invite_only_toggle', 'system', req.body.inviteOnly ? 'ON' : 'OFF');
+    }
+    if (Array.isArray(req.body?.disabledApps)) {
+      db.settings.disabledApps = req.body.disabledApps
+        .filter((x: unknown): x is string => typeof x === 'string' && /^[a-z0-9_-]{2,40}$/i.test(x))
+        .slice(0, 50);
+      addLog(db, actor.userId, 'app_toggle', 'system', `無効アプリ ${db.settings.disabledApps.length}件`);
+    }
+    saveDb(db);
+    res.json({ ok: true, settings: db.settings });
+  });
+
+  // Invite codes management
+  app.get('/api/os/owner/invites', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canManageUsers(actor.role)) {
+      res.status(403).json({ error: '招待コード管理はオーナー専用です。' });
+      return;
+    }
+    const db = loadDb();
+    res.json({ invites: db.invites });
+  });
+
+  app.post('/api/os/owner/invites', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canManageUsers(actor.role)) {
+      res.status(403).json({ error: '招待コード発行はオーナー専用です。' });
+      return;
+    }
+    const db = loadDb();
+    const rawMaxUses = req.body?.maxUses;
+    const parsedMaxUses =
+      rawMaxUses === '' || rawMaxUses === null || typeof rawMaxUses === 'undefined'
+        ? 1
+        : Number(rawMaxUses);
+    const maxUses =
+      Number.isFinite(parsedMaxUses) && parsedMaxUses >= 0
+        ? Math.min(Math.floor(parsedMaxUses), 1000)
+        : 1;
+    const note = String(req.body?.note || '').trim().slice(0, 80);
+    const code = `KAITO-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const invite: OsInviteRecord = {
+      code,
+      createdBy: actor.userId,
+      createdAt: new Date().toISOString(),
+      maxUses,
+      usedCount: 0,
+      active: true,
+      note,
+    };
+    db.invites.unshift(invite);
+    addLog(db, actor.userId, 'invite_create', code, note || `上限 ${maxUses || '無制限'}`);
+    saveDb(db);
+    res.status(201).json({ ok: true, invite });
+  });
+
+  app.delete('/api/os/owner/invites/:code', (req: Request, res: Response) => {
+    const actor = getAuthenticatedUser(req);
+    if (!actor || !canManageUsers(actor.role)) {
+      res.status(403).json({ error: '招待コード無効化はオーナー専用です。' });
+      return;
+    }
+    const db = loadDb();
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const invite = db.invites.find((iv) => iv.code.toUpperCase() === code);
+    if (!invite) {
+      res.status(404).json({ error: '招待コードが見つかりません。' });
+      return;
+    }
+    invite.active = false;
+    addLog(db, actor.userId, 'invite_revoke', invite.code, '無効化');
+    saveDb(db);
+    res.json({ ok: true, invite });
   });
 
   // -------------------------------------------------------------------------

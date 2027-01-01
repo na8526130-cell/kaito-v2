@@ -7,6 +7,7 @@ export interface OsUser {
   role: OsRole;
   banned: boolean;
   banReason: string;
+  suspendedUntil?: string;
   warningCount: number;
   preferredMode: OsDeviceMode | null;
   workspaceJson: OsWorkspaceSettings;
@@ -29,6 +30,27 @@ export interface OsStats {
   totalApps: number;
   ownerClaimed: boolean;
   supabaseConfigured?: boolean;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
+  disabledApps?: string[];
+  inviteOnly?: boolean;
+}
+
+export interface OsInviteCode {
+  code: string;
+  createdBy: string;
+  createdAt: string;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
+  note: string;
+}
+
+export interface OsSystemSettings {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  disabledApps: string[];
+  inviteOnly: boolean;
 }
 
 export interface OsStoreApp {
@@ -42,7 +64,7 @@ export interface OsStoreApp {
   icon: string;
   code: string;
   isAdult: boolean;
-  reviewStatus: 'approved' | 'rejected';
+  reviewStatus: 'approved' | 'rejected' | 'hidden';
   reviewNote: string;
   downloads: number;
   createdAt: string;

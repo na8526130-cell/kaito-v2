@@ -114,11 +114,25 @@ export default function KaitoOsApp() {
     else if (dropMatch) deepLinkRef.current = { appId: 'kaito-drop', id: dropMatch[1] };
   }, []);
 
-  const visibleApps = useMemo(() => getVisibleAppsForRole(user?.role ?? 'user'), [user?.role]);
+  const visibleApps = useMemo(() => {
+    const base = getVisibleAppsForRole(user?.role ?? 'user');
+    if (user?.role === 'owner' || user?.role === 'admin') return base;
+    const disabled = new Set(stats?.disabledApps || []);
+    return disabled.size > 0 ? base.filter((a) => !disabled.has(a.id)) : base;
+  }, [stats?.disabledApps, user?.role]);
   const installedCustomApps = useMemo(
     () => (isGuest ? [] : storeApps.filter((a) => Boolean(a.installedVersion))),
     [isGuest, storeApps],
   );
+
+  const refreshStats = useCallback(async () => {
+    try {
+      const s = await fetchOsStats();
+      setStats(s);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const refreshStoreApps = useCallback(async (tok = token) => {
     try {
@@ -510,7 +524,10 @@ export default function KaitoOsApp() {
             <KaitoOwnerConsole
               token={token}
               user={user}
-              onChanged={() => void refreshStoreApps(token)}
+              onChanged={() => {
+                void refreshStoreApps(token);
+                void refreshStats();
+              }}
             />
           ) : null;
         default:
@@ -525,6 +542,7 @@ export default function KaitoOsApp() {
       isGuest,
       mode,
       openApp,
+      refreshStats,
       refreshStoreApps,
       token,
       user,

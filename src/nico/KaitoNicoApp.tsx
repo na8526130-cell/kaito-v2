@@ -201,6 +201,8 @@ export default function App({ activeApp, onSwitchApp }: KaitoNicoAppProps) {
   const [activeConvertIdx, setActiveConvertIdx] = useState<number>(-1);
   const convertCacheRef = useRef<Map<string, { primary: string; candidates: Array<{ text: string; kind: 'ime' | 'nico' }> }>>(new Map());
   const [showSiteIntro] = useState<boolean>(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState<boolean>(false);
+  const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<string | null>(null);
 
   const formatLoadingDuration = (seconds: number) => {
     const total = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -4530,17 +4532,36 @@ export default function App({ activeApp, onSwitchApp }: KaitoNicoAppProps) {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
                 <h2 style={{ margin: 0 }}>再生履歴</h2>
                 {playHistory.length > 0 && (
-                  <button
-                    className="zero-secondary-btn"
-                    onClick={() => {
-                      if (window.confirm('再生履歴をすべて消去しますか？')) {
-                        clearPlayHistory();
-                        setPlayHistory([]);
-                      }
-                    }}
-                  >
-                    履歴を削除
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {confirmClearHistory ? (
+                      <>
+                        <button
+                          className="zero-secondary-btn"
+                          style={{ color: '#f87171', borderColor: '#dc2626' }}
+                          onClick={() => {
+                            clearPlayHistory();
+                            setPlayHistory([]);
+                            setConfirmClearHistory(false);
+                          }}
+                        >
+                          本当に消去
+                        </button>
+                        <button
+                          className="zero-secondary-btn"
+                          onClick={() => setConfirmClearHistory(false)}
+                        >
+                          キャンセル
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="zero-secondary-btn"
+                        onClick={() => setConfirmClearHistory(true)}
+                      >
+                        履歴を削除
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
               <div id="history-results" className="video-grid">
@@ -4696,18 +4717,35 @@ export default function App({ activeApp, onSwitchApp }: KaitoNicoAppProps) {
                           >
                             {selectedPlaylistIndex === idx ? '閉じる' : '開く'}
                           </button>
-                          <button
-                            className="library-remove"
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm(`「${pl.name}」を削除しますか？`)) {
-                                deletePlaylist(pl.id);
-                                setPlaylists(getPlaylists());
-                              }
-                            }}
-                          >
-                            削除
-                          </button>
+                          {confirmDeletePlaylistId === pl.id ? (
+                            <>
+                              <button
+                                className="library-remove"
+                                type="button"
+                                onClick={() => {
+                                  deletePlaylist(pl.id);
+                                  setPlaylists(getPlaylists());
+                                  setConfirmDeletePlaylistId(null);
+                                }}
+                              >
+                                確定
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePlaylistId(null)}
+                              >
+                                戻す
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              className="library-remove"
+                              type="button"
+                              onClick={() => setConfirmDeletePlaylistId(pl.id)}
+                            >
+                              削除
+                            </button>
+                          )}
                         </div>
                       </article>
                     ))

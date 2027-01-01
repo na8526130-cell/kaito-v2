@@ -81,8 +81,8 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-    } catch {
-      alert('ファイルの保存を開始しました。');
+    } catch (err) {
+      console.warn('Download trigger failed:', err);
     } finally {
       handleCancel();
       onClose();

@@ -117,7 +117,14 @@ var IPTV_COUNTRY_META = {
   zz_vod_it: { label: 'VOD (イタリア語)', flag: '🇮🇹', group: 'その他・ジャンル' }
 };
 
-function doGet() {
+function doGet(e) {
+  var params = (e && e.parameter) ? e.parameter : {};
+  if (params.s) {
+    return handleOsShortRedirectHtml_(String(params.s));
+  }
+  if (params.l) {
+    return handleOsLinkPageHtml_(String(params.l));
+  }
   return HtmlService.createHtmlOutputFromFile('index')
     .setTitle('海斗tube')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, viewport-fit=cover')
@@ -1791,6 +1798,3724 @@ function handleGmusicTop5_() {
   });
 }
 
+/* ---------- Common GAS OS / Media Helpers ---------- */
+
+function parseJsonBody_(body) {
+  if (!body) return {};
+  if (typeof body === 'object') return body;
+  try {
+    var parsed = JSON.parse(String(body));
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function osEscapeHtml_(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function osDecodeHtmlEntities_(input) {
+  return String(input || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, function (_, n) {
+      var code = parseInt(n, 10);
+      return (code > 0 && code < 0x10ffff) ? String.fromCharCode(code) : '';
+    });
+}
+
+function osIsSafeHttpUrl_(raw) {
+  try {
+    var parts = parseUrlParts_(String(raw || '').trim());
+    return Boolean(parts && (parts.protocol === 'http:' || parts.protocol === 'https:'));
+  } catch (e) {
+    return false;
+  }
+}
+
+function osRandomId_(prefix, byteLen) {
+  var len = byteLen || 6;
+  var chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    Utilities.getUuid() + ':' + new Date().getTime() + ':' + Math.random()
+  );
+  var out = '';
+  for (var i = 0; i < len * 2 && i < bytes.length; i++) {
+    out += chars.charAt(((bytes[i] + 256) % 256) % chars.length);
+  }
+  return (prefix || '') + out;
+}
+
+function osSha256Hex_(input) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(input || ''));
+  var hex = '';
+  for (var i = 0; i < digest.length; i++) {
+    var b = (digest[i] + 256) % 256;
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+
+function osHashPassword_(password, salt) {
+  var useSalt = salt || osRandomId_('', 8);
+  var hash = osSha256Hex_(useSalt + ':' + String(password || ''));
+  for (var i = 0; i < 10; i++) {
+    hash = osSha256Hex_(useSalt + ':' + hash);
+  }
+  return useSalt + '$' + hash;
+}
+
+function osVerifyPassword_(password, stored) {
+  if (!stored || String(stored).indexOf('$') < 0) return false;
+  var parts = String(stored).split('$');
+  var salt = parts[0];
+  var expected = osHashPassword_(password, salt);
+  return timingSafeEq_(expected, String(stored));
+}
+
+function osPropGetChunked_(key) {
+  var props = PropertiesService.getScriptProperties();
+  var meta = props.getProperty(key + '_m');
+  if (meta !== null) {
+    var count = parseInt(meta, 10);
+    if (!count || count < 1 || count > 40) return null;
+    var all = props.getProperties();
+    var out = '';
+    for (var i = 0; i < count; i++) {
+      var part = all[key + '_' + i];
+      if (part === undefined || part === null) return null;
+      out += part;
+    }
+    return out;
+  }
+  return props.getProperty(key);
+}
+
+function osPropPutChunked_(key, value) {
+  var props = PropertiesService.getScriptProperties();
+  var CHUNK = 7500;
+  var str = String(value || '');
+  var oldMeta = parseInt(props.getProperty(key + '_m') || '0', 10) || 0;
+  if (str.length <= CHUNK) {
+    props.setProperty(key, str);
+    props.deleteProperty(key + '_m');
+    for (var d = 0; d < oldMeta; d++) props.deleteProperty(key + '_' + d);
+    return;
+  }
+  var count = Math.ceil(str.length / CHUNK);
+  if (count > 40) {
+    throw new Error('保存容量の上限を超えました。不要なアプリ・ログを削除してください。');
+  }
+  var payload = {};
+  for (var i = 0; i < count; i++) {
+    payload[key + '_' + i] = str.slice(i * CHUNK, (i + 1) * CHUNK);
+  }
+  payload[key + '_m'] = String(count);
+  props.setProperties(payload, false);
+  props.deleteProperty(key);
+  for (var j = count; j < oldMeta; j++) props.deleteProperty(key + '_' + j);
+}
+
+/* ---------- GAS kaito-os Persistent DB (PropertiesService) ---------- */
+
+var OS_DB_KEY = 'KAITO_OS_DB_V1';
+var OS_OWNER_ID_LOWER = 'kaito';
+var OS_SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function osDefaultSettings_() {
+  return {
+    maintenanceMode: false,
+    maintenanceMessage: '現在メンテナンス中です。しばらくしてから再度お試しください。',
+    disabledApps: [],
+    inviteOnly: false
+  };
+}
+
+function osLoadDb_() {
+  try {
+    var raw = osPropGetChunked_(OS_DB_KEY);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        var st = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : {};
+        return {
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+          apps: Array.isArray(parsed.apps) ? parsed.apps : [],
+          installed: (parsed.installed && typeof parsed.installed === 'object') ? parsed.installed : {},
+          drafts: Array.isArray(parsed.drafts) ? parsed.drafts : [],
+          shorts: Array.isArray(parsed.shorts) ? parsed.shorts : [],
+          links: Array.isArray(parsed.links) ? parsed.links : [],
+          reports: Array.isArray(parsed.reports) ? parsed.reports : [],
+          logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+          invites: Array.isArray(parsed.invites) ? parsed.invites : [],
+          settings: {
+            maintenanceMode: Boolean(st.maintenanceMode),
+            maintenanceMessage: (typeof st.maintenanceMessage === 'string' && st.maintenanceMessage.trim())
+              ? st.maintenanceMessage.trim().slice(0, 200)
+              : osDefaultSettings_().maintenanceMessage,
+            disabledApps: Array.isArray(st.disabledApps) ? st.disabledApps : [],
+            inviteOnly: Boolean(st.inviteOnly)
+          }
+        };
+      }
+    }
+  } catch (e) {}
+  return {
+    users: [],
+    sessions: [],
+    apps: [],
+    installed: {},
+    drafts: [],
+    shorts: [],
+    links: [],
+    reports: [],
+    logs: [],
+    invites: [],
+    settings: osDefaultSettings_()
+  };
+}
+
+function osSaveDb_(db) {
+  var now = new Date().getTime();
+  db.sessions = (db.sessions || []).filter(function (s) { return s && s.expiresAt > now; });
+  if (db.logs && db.logs.length > 200) db.logs = db.logs.slice(-200);
+  if (db.shorts && db.shorts.length > 300) db.shorts = db.shorts.slice(0, 300);
+  osPropPutChunked_(OS_DB_KEY, JSON.stringify(db));
+}
+
+function osAddLog_(db, actorId, action, target, detail) {
+  db.logs.push({
+    id: osRandomId_('log-', 5),
+    actorId: String(actorId || ''),
+    action: String(action || ''),
+    target: String(target || '').slice(0, 80),
+    detail: String(detail || '').slice(0, 160),
+    createdAt: new Date().toISOString()
+  });
+  if (db.logs.length > 200) db.logs = db.logs.slice(-200);
+}
+
+function osSanitizeUser_(u) {
+  return {
+    userId: u.userId,
+    username: u.username,
+    role: u.role,
+    banned: Boolean(u.banned),
+    banReason: u.banReason || '',
+    suspendedUntil: u.suspendedUntil || '',
+    warningCount: Number(u.warningCount || 0),
+    preferredMode: u.preferredMode || null,
+    workspaceJson: u.workspaceJson || {},
+    createdAt: u.createdAt || '',
+    lastLoginAt: u.lastLoginAt || ''
+  };
+}
+
+function osIsSuspended_(u) {
+  if (!u || !u.suspendedUntil) return false;
+  var t = Date.parse(u.suspendedUntil);
+  return !isNaN(t) && t > new Date().getTime();
+}
+
+function osGetBearerToken_(headers) {
+  var auth = getHeaderCaseInsensitive_(headers || {}, 'authorization');
+  if (!auth) return '';
+  var m = String(auth).match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : '';
+}
+
+function osAuthUser_(db, headers) {
+  var token = osGetBearerToken_(headers);
+  if (!token || token.length < 16) return null;
+  var tokenHash = osSha256Hex_(token);
+  var now = new Date().getTime();
+  var sess = null;
+  for (var i = 0; i < db.sessions.length; i++) {
+    if (db.sessions[i].tokenHash === tokenHash && db.sessions[i].expiresAt > now) {
+      sess = db.sessions[i];
+      break;
+    }
+  }
+  if (!sess) return null;
+  for (var j = 0; j < db.users.length; j++) {
+    var u = db.users[j];
+    if (u.userIdLower === sess.userIdLower) {
+      if (u.banned || osIsSuspended_(u)) return null;
+      return u;
+    }
+  }
+  return null;
+}
+
+function osCanDeleteApps_(role) {
+  return role === 'owner' || role === 'admin';
+}
+
+function osCanViewMod_(role) {
+  return role === 'owner' || role === 'admin' || role === 'moderator';
+}
+
+function osCanManageUsers_(role) {
+  return role === 'owner';
+}
+
+function osSummaryText_(text, maxSentences) {
+  var cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  var sentences = cleaned.split(/(?<=[。！？.!?])\s*/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length >= 6; });
+  var limit = maxSentences || 3;
+  if (sentences.length <= limit) return sentences.join(' ');
+  return sentences.slice(0, limit).join(' ');
+}
+
+function osHtmlToPlainText_(raw) {
+  return osDecodeHtmlEntities_(
+    String(raw || '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|tr|li|h[1-6]|pre)>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
+}
+
+/* ---------- GAS doGet(e) HTML Pages (?s= / ?l=) ---------- */
+
+function handleOsShortRedirectHtml_(code) {
+  var db = osLoadDb_();
+  var rec = null;
+  for (var i = 0; i < db.shorts.length; i++) {
+    if (db.shorts[i].code === code) {
+      rec = db.shorts[i];
+      break;
+    }
+  }
+  if (!rec || !osIsSafeHttpUrl_(rec.targetUrl)) {
+    return HtmlService.createHtmlOutput('<p style="font-family:sans-serif;padding:24px;">短縮URLが見つかりません。</p>')
+      .setTitle('kaito-short');
+  }
+  rec.clicks = (Number(rec.clicks) || 0) + 1;
+  osSaveDb_(db);
+  var safeUrl = osEscapeHtml_(rec.targetUrl);
+  var html = '<!doctype html><html lang="ja"><head><meta charset="utf-8"/>' +
+    '<meta http-equiv="refresh" content="0;url=' + safeUrl + '"/>' +
+    '<title>リダイレクト中...</title></head><body style="background:#09090b;color:#f4f4f5;font-family:sans-serif;padding:32px;text-align:center;">' +
+    '<p>移動中...</p><p><a style="color:#fca5a5;" href="' + safeUrl + '">' + safeUrl + '</a></p>' +
+    '<script>location.replace(' + JSON.stringify(rec.targetUrl) + ');</script></body></html>';
+  return HtmlService.createHtmlOutput(html).setTitle('kaito-short').setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function handleOsLinkPageHtml_(slug) {
+  var db = osLoadDb_();
+  var lower = String(slug || '').toLowerCase();
+  var page = null;
+  for (var i = 0; i < db.links.length; i++) {
+    if (db.links[i].slug === lower) {
+      page = db.links[i];
+      break;
+    }
+  }
+  if (!page) {
+    return HtmlService.createHtmlOutput('<p style="font-family:sans-serif;padding:24px;">ページが見つかりません。</p>')
+      .setTitle('kaito-link');
+  }
+  var buttons = '';
+  var items = Array.isArray(page.items) ? page.items : [];
+  for (var j = 0; j < items.length; j++) {
+    var it = items[j];
+    if (!it || !osIsSafeHttpUrl_(it.url)) continue;
+    buttons += '<a href="' + osEscapeHtml_(it.url) + '" target="_blank" rel="noopener noreferrer" ' +
+      'style="display:block;padding:14px 18px;margin-bottom:12px;border-radius:10px;background:#16161a;border:1px solid rgba(255,255,255,0.1);color:#f4f4f5;text-decoration:none;font-weight:600;text-align:center;">' +
+      osEscapeHtml_(it.label) + '</a>';
+  }
+  var html = '<!doctype html><html lang="ja"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>' +
+    '<title>' + osEscapeHtml_(page.title) + '</title></head>' +
+    '<body style="margin:0;min-height:100vh;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;display:flex;justify-content:center;padding:48px 16px;">' +
+    '<main style="width:100%;max-width:440px;">' +
+    '<div style="width:52px;height:4px;background:' + osEscapeHtml_(page.accent || '#dc2626') + ';margin:0 auto 20px;border-radius:2px;"></div>' +
+    '<h1 style="margin:0 0 8px;text-align:center;font-size:24px;">' + osEscapeHtml_(page.title) + '</h1>' +
+    '<p style="margin:0 0 28px;text-align:center;color:#a1a1aa;font-size:14px;line-height:1.6;">' + osEscapeHtml_(page.bio || '') + '</p>' +
+    buttons +
+    '<p style="margin-top:36px;text-align:center;color:#52525b;font-size:12px;">kaito-link</p>' +
+    '</main></body></html>';
+  return HtmlService.createHtmlOutput(html).setTitle(String(page.title || 'kaito-link')).setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/* ---------- kaito-os Utility Endpoints (/api/os/*) ---------- */
+
+function handleOsSearch_(query) {
+  var q = String(query.q || '').trim();
+  if (!q || q.length > 200) {
+    return jsonRes_(400, { error: '検索キーワードを入力してください。' });
+  }
+  var url = 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q);
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: {
+      'User-Agent': NICO_UA,
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7'
+    }
+  });
+  var html = resp.getContentText();
+  var blocks = html.split(/<div[^>]*class="[^"]*result__body[^"]*"[^>]*>/).slice(1);
+  var results = [];
+  for (var i = 0; i < blocks.length && results.length < 15; i++) {
+    var blk = blocks[i];
+    var anchor = blk.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!anchor) continue;
+    var link = osDecodeHtmlEntities_(anchor[1]);
+    var uddg = link.match(/[?&]uddg=([^&]+)/);
+    if (uddg) {
+      try { link = decodeURIComponent(uddg[1]); } catch (e) {}
+    }
+    if (!osIsSafeHttpUrl_(link)) continue;
+    var title = osDecodeHtmlEntities_(anchor[2].replace(/<[^>]+>/g, '').trim());
+    var snMatch = blk.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div)>/);
+    var snippet = snMatch ? osDecodeHtmlEntities_(snMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()) : '';
+    results.push({ title: title, url: link, snippet: snippet });
+  }
+  return jsonRes_(200, { query: q, results: results });
+}
+
+function handleOsWiki_(query) {
+  var q = String(query.q || '').trim();
+  var title = String(query.title || '').trim();
+  var lang = query.lang === 'en' ? 'en' : 'ja';
+  if (title) {
+    var aUrl = 'https://' + lang + '.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=4000&redirects=1&titles=' + encodeURIComponent(title) + '&format=json&origin=*';
+    var ar = UrlFetchApp.fetch(aUrl, { muteHttpExceptions: true, headers: { 'User-Agent': 'kaito-os/1.0' } });
+    var aData = JSON.parse(ar.getContentText() || '{}');
+    var pagesObj = (aData.query && aData.query.pages) ? aData.query.pages : {};
+    var pageKeys = Object.keys(pagesObj);
+    var page = pageKeys.length ? pagesObj[pageKeys[0]] : null;
+    if (!page || page.missing !== undefined) {
+      return jsonRes_(404, { error: '記事が見つかりませんでした。' });
+    }
+    return jsonRes_(200, {
+      title: page.title || title,
+      extract: page.extract || '',
+      url: 'https://' + lang + '.wikipedia.org/wiki/' + encodeURIComponent(page.title || title)
+    });
+  }
+  if (!q) return jsonRes_(400, { error: '検索語を入力してください。' });
+  var sUrl = 'https://' + lang + '.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(q) + '&srlimit=12&format=json&origin=*';
+  var sr = UrlFetchApp.fetch(sUrl, { muteHttpExceptions: true, headers: { 'User-Agent': 'kaito-os/1.0' } });
+  var sData = JSON.parse(sr.getContentText() || '{}');
+  var rawItems = (sData.query && Array.isArray(sData.query.search)) ? sData.query.search : [];
+  var items = [];
+  for (var i = 0; i < rawItems.length; i++) {
+    items.push({
+      title: rawItems[i].title || '',
+      snippet: osDecodeHtmlEntities_(String(rawItems[i].snippet || '').replace(/<[^>]+>/g, ''))
+    });
+  }
+  return jsonRes_(200, { items: items });
+}
+
+function handleOsDict_(query) {
+  var q = String(query.q || '').trim();
+  if (!q || q.length > 80) {
+    return jsonRes_(400, { error: '単語を入力してください。' });
+  }
+  var isEnglishOnly = /^[A-Za-z0-9\s'\-]+$/.test(q);
+  var jisho = [];
+  var english = [];
+  try {
+    var jr = UrlFetchApp.fetch('https://jisho.org/api/v1/search/words?keyword=' + encodeURIComponent(q), {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'kaito-os/1.0' }
+    });
+    if (jr.getResponseCode() === 200) {
+      var jData = JSON.parse(jr.getContentText() || '{}');
+      var list = Array.isArray(jData.data) ? jData.data : [];
+      for (var i = 0; i < list.length && i < 8; i++) {
+        var d = list[i];
+        var jp0 = (Array.isArray(d.japanese) && d.japanese[0]) ? d.japanese[0] : {};
+        var rawSenses = Array.isArray(d.senses) ? d.senses : [];
+        var senses = [];
+        for (var s = 0; s < rawSenses.length && s < 4; s++) {
+          senses.push({
+            pos: (rawSenses[s].parts_of_speech || []).join(', '),
+            meanings: (rawSenses[s].english_definitions || []).join(', ')
+          });
+        }
+        jisho.push({
+          word: jp0.word || jp0.reading || d.slug || q,
+          reading: jp0.reading || '',
+          senses: senses
+        });
+      }
+    }
+  } catch (e) {}
+
+  if (isEnglishOnly) {
+    try {
+      var er = UrlFetchApp.fetch('https://api.dictionaryapi.dev/api/v2/entries/en/' + encodeURIComponent(q), {
+        muteHttpExceptions: true
+      });
+      if (er.getResponseCode() === 200) {
+        var eList = JSON.parse(er.getContentText() || '[]');
+        if (Array.isArray(eList)) {
+          for (var ei = 0; ei < eList.length && ei < 2; ei++) {
+            var e = eList[ei];
+            var meanings = [];
+            var rawM = Array.isArray(e.meanings) ? e.meanings : [];
+            for (var mi = 0; mi < rawM.length && mi < 4; mi++) {
+              var defs = [];
+              var rawD = Array.isArray(rawM[mi].definitions) ? rawM[mi].definitions : [];
+              for (var di = 0; di < rawD.length && di < 3; di++) {
+                defs.push({ definition: rawD[di].definition || '', example: rawD[di].example || '' });
+              }
+              meanings.push({ partOfSpeech: rawM[mi].partOfSpeech || '', definitions: defs });
+            }
+            english.push({ word: e.word || q, phonetic: e.phonetic || '', meanings: meanings });
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  return jsonRes_(200, { query: q, jisho: jisho, english: english });
+}
+
+function handleOsTranslate_(body) {
+  var b = parseJsonBody_(body);
+  var mode = String(b.mode || 'translate');
+  var sourceLang = String(b.sourceLang || 'en').slice(0, 8);
+  var targetLang = String(b.targetLang || 'ja').slice(0, 8);
+  var text = String(b.text || '').trim().slice(0, 4000);
+  var rawUrl = String(b.url || '').trim();
+
+  if (mode === 'webpage' && rawUrl) {
+    try {
+      validatePublicUrl_(rawUrl);
+      var wr = fetchWithRedirects_(rawUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; kaito-os/1.0)' } }, 4);
+      var html = wr && wr.resp ? wr.resp.getContentText() : '';
+      text = osDecodeHtmlEntities_(
+        html
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+      ).trim().slice(0, 1200);
+    } catch (err) {
+      return jsonRes_(400, { error: (err && err.message) ? String(err.message) : 'Webページの取得に失敗しました。' });
+    }
+  }
+
+  if (!text) {
+    return jsonRes_(400, { error: 'テキストまたはURLを入力してください。' });
+  }
+  if (mode === 'summary') {
+    return jsonRes_(200, { result: osSummaryText_(text, 3), sourceText: text });
+  }
+  var apiUrl = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text.slice(0, 500)) + '&langpair=' + encodeURIComponent(sourceLang + '|' + targetLang);
+  var mr = UrlFetchApp.fetch(apiUrl, { muteHttpExceptions: true });
+  var data = JSON.parse(mr.getContentText() || '{}');
+  var out = (data.responseData && data.responseData.translatedText) ? data.responseData.translatedText : text;
+  return jsonRes_(200, { result: out, sourceText: text });
+}
+
+function osParseMailToken_(raw) {
+  var t = String(raw || '').trim();
+  if (t.indexOf('gm:') === 0) return { provider: 'gm', token: t.slice(3) };
+  if (t.indexOf('mtm:') === 0) return { provider: 'mtm', token: t.slice(4) };
+  return { provider: 'mtm', token: t };
+}
+
+function handleOsMailCreate_() {
+  // 1) Try mail.tm
+  try {
+    var domRes = UrlFetchApp.fetch('https://api.mail.tm/domains', { muteHttpExceptions: true });
+    if (domRes.getResponseCode() === 200) {
+      var domData = JSON.parse(domRes.getContentText() || '{}');
+      var list = Array.isArray(domData['hydra:member']) ? domData['hydra:member'] : [];
+      var domain = '';
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].isActive !== false && list[i].domain) {
+          domain = list[i].domain;
+          break;
+        }
+      }
+      if (domain) {
+        var address = 'kaito' + osRandomId_('', 4).toLowerCase() + '@' + domain;
+        var password = osRandomId_('', 10);
+        var accRes = UrlFetchApp.fetch('https://api.mail.tm/accounts', {
+          method: 'post',
+          contentType: 'application/json',
+          muteHttpExceptions: true,
+          payload: JSON.stringify({ address: address, password: password })
+        });
+        if (accRes.getResponseCode() >= 200 && accRes.getResponseCode() < 300) {
+          var tokRes = UrlFetchApp.fetch('https://api.mail.tm/token', {
+            method: 'post',
+            contentType: 'application/json',
+            muteHttpExceptions: true,
+            payload: JSON.stringify({ address: address, password: password })
+          });
+          if (tokRes.getResponseCode() === 200) {
+            var tokData = JSON.parse(tokRes.getContentText() || '{}');
+            if (tokData.token) {
+              return jsonRes_(200, { address: address, mailToken: 'mtm:' + tokData.token, provider: 'mail.tm' });
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  // 2) Fallback Guerrilla Mail
+  var gmRes = UrlFetchApp.fetch('https://api.guerrillamail.com/ajax.php?f=get_email_address', {
+    muteHttpExceptions: true,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  });
+  if (gmRes.getResponseCode() !== 200) {
+    return jsonRes_(502, { error: '一時メールサーバーへ接続できませんでした。' });
+  }
+  var gmData = JSON.parse(gmRes.getContentText() || '{}');
+  if (!gmData.email_addr || !gmData.sid_token) {
+    return jsonRes_(502, { error: '一時メールアドレスを発行できませんでした。' });
+  }
+  return jsonRes_(200, { address: gmData.email_addr, mailToken: 'gm:' + gmData.sid_token, provider: 'guerrillamail' });
+}
+
+function handleOsMailLogin_(body) {
+  var b = parseJsonBody_(body);
+  var rawAddress = String(b.address || '').trim();
+  var password = String(b.password || '');
+  if (!rawAddress) {
+    return jsonRes_(400, { error: 'メールアドレスまたは受信IDを入力してください。' });
+  }
+  var lower = rawAddress.toLowerCase();
+  var gmDomains = ['@guerrillamail.com', '@guerrillamailblock.com', '@sharklasers.com', '@guerrillamail.info', '@guerrillamail.biz', '@guerrillamail.de', '@guerrillamail.net', '@guerrillamail.org', '@grr.la', '@spam4.me', '@pokemail.net'];
+  var isGm = rawAddress.indexOf('@') < 0;
+  for (var i = 0; i < gmDomains.length; i++) {
+    if (lower.slice(-gmDomains[i].length) === gmDomains[i]) isGm = true;
+  }
+  if (isGm || !password) {
+    var localPart = (rawAddress.split('@')[0] || '').replace(/[^a-zA-Z0-9._\-]/g, '').slice(0, 48);
+    if (!localPart) return jsonRes_(400, { error: '有効な英数字のメールアドレスまたはIDを入力してください。' });
+    var gmRes = UrlFetchApp.fetch('https://api.guerrillamail.com/ajax.php?f=set_email_user&email_user=' + encodeURIComponent(localPart), {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (gmRes.getResponseCode() !== 200) return jsonRes_(502, { error: 'メールサーバーへのログインに失敗しました。' });
+    var gmData = JSON.parse(gmRes.getContentText() || '{}');
+    if (!gmData.email_addr || !gmData.sid_token) return jsonRes_(502, { error: gmData.alias_error || 'ログインできませんでした。' });
+    return jsonRes_(200, { address: gmData.email_addr, mailToken: 'gm:' + gmData.sid_token, provider: 'guerrillamail' });
+  }
+  var tokRes = UrlFetchApp.fetch('https://api.mail.tm/token', {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify({ address: rawAddress, password: password })
+  });
+  if (tokRes.getResponseCode() < 200 || tokRes.getResponseCode() >= 300) {
+    return jsonRes_(401, { error: 'メールアドレスまたはパスワードが正しくありません。' });
+  }
+  var tokData = JSON.parse(tokRes.getContentText() || '{}');
+  if (!tokData.token) return jsonRes_(401, { error: 'ログインできませんでした。' });
+  return jsonRes_(200, { address: rawAddress, mailToken: 'mtm:' + tokData.token, provider: 'mail.tm' });
+}
+
+function handleOsMailMessages_(headers) {
+  var rawToken = getHeaderCaseInsensitive_(headers || {}, 'x-mail-token');
+  if (!rawToken) return jsonRes_(400, { error: '先に一時メールアドレスを作成してください。' });
+  var parsed = osParseMailToken_(rawToken);
+  if (parsed.provider === 'gm') {
+    var r = UrlFetchApp.fetch('https://api.guerrillamail.com/ajax.php?f=get_email_list&offset=0&sid_token=' + encodeURIComponent(parsed.token), {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (r.getResponseCode() !== 200) return jsonRes_(r.getResponseCode(), { error: '受信トレイを取得できませんでした。' });
+    var data = JSON.parse(r.getContentText() || '{}');
+    var list = Array.isArray(data.list) ? data.list : [];
+    var messages = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      messages.push({
+        id: String(m.mail_id || ''),
+        from: m.mail_from || '',
+        subject: osDecodeHtmlEntities_(m.mail_subject || '(件名なし)'),
+        intro: osHtmlToPlainText_(m.mail_excerpt || ''),
+        createdAt: m.mail_timestamp ? new Date(Number(m.mail_timestamp) * 1000).toISOString() : (m.mail_date || ''),
+        seen: Number(m.mail_read) === 1
+      });
+    }
+    return jsonRes_(200, { messages: messages });
+  }
+  var mr = UrlFetchApp.fetch('https://api.mail.tm/messages', {
+    muteHttpExceptions: true,
+    headers: { 'Authorization': 'Bearer ' + parsed.token }
+  });
+  if (mr.getResponseCode() !== 200) return jsonRes_(mr.getResponseCode(), { error: '受信トレイを取得できませんでした。' });
+  var mData = JSON.parse(mr.getContentText() || '{}');
+  var members = Array.isArray(mData['hydra:member']) ? mData['hydra:member'] : [];
+  var out = [];
+  for (var j = 0; j < members.length; j++) {
+    var mm = members[j];
+    var frm = mm.from || {};
+    out.push({
+      id: mm.id,
+      from: frm.name ? (frm.name + ' <' + (frm.address || '') + '>') : (frm.address || ''),
+      subject: mm.subject || '(件名なし)',
+      intro: mm.intro || '',
+      createdAt: mm.createdAt || '',
+      seen: Boolean(mm.seen)
+    });
+  }
+  return jsonRes_(200, { messages: out });
+}
+
+function handleOsMailMessage_(id, headers) {
+  var rawToken = getHeaderCaseInsensitive_(headers || {}, 'x-mail-token');
+  if (!rawToken || !/^[A-Za-z0-9_\-]+$/.test(id)) return jsonRes_(400, { error: 'リクエストが不正です。' });
+  var parsed = osParseMailToken_(rawToken);
+  if (parsed.provider === 'gm') {
+    var r = UrlFetchApp.fetch('https://api.guerrillamail.com/ajax.php?f=fetch_email&email_id=' + encodeURIComponent(id) + '&sid_token=' + encodeURIComponent(parsed.token), {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (r.getResponseCode() !== 200) return jsonRes_(404, { error: 'メールが見つかりません。' });
+    var m = JSON.parse(r.getContentText() || '{}');
+    return jsonRes_(200, {
+      id: String(m.mail_id || id),
+      from: m.mail_from || '',
+      subject: osDecodeHtmlEntities_(m.mail_subject || '(件名なし)'),
+      text: osHtmlToPlainText_(m.mail_body || ''),
+      createdAt: m.mail_timestamp ? new Date(Number(m.mail_timestamp) * 1000).toISOString() : (m.mail_date || '')
+    });
+  }
+  var mr = UrlFetchApp.fetch('https://api.mail.tm/messages/' + encodeURIComponent(id), {
+    muteHttpExceptions: true,
+    headers: { 'Authorization': 'Bearer ' + parsed.token }
+  });
+  if (mr.getResponseCode() !== 200) return jsonRes_(404, { error: 'メールが見つかりません。' });
+  var md = JSON.parse(mr.getContentText() || '{}');
+  var frm = md.from || {};
+  var fallbackText = md.text || (Array.isArray(md.html) ? osHtmlToPlainText_(md.html.join('\n')) : '');
+  return jsonRes_(200, {
+    id: md.id || id,
+    from: frm.name ? (frm.name + ' <' + (frm.address || '') + '>') : (frm.address || ''),
+    subject: md.subject || '(件名なし)',
+    text: fallbackText,
+    createdAt: md.createdAt || ''
+  });
+}
+
+function handleOsPasteCreate_(body) {
+  var b = parseJsonBody_(body);
+  var content = String(b.content || '').slice(0, 100000);
+  if (!content.trim()) return jsonRes_(400, { error: 'テキストを入力してください。' });
+  var title = String(b.title || '').trim().slice(0, 80) || '無題メモ';
+  var language = String(b.language || 'text').trim().slice(0, 20);
+  var burnAfterRead = Boolean(b.burnAfterRead);
+  var ttlHours = Math.min(Math.max(Number(b.ttlHours) || 24, 1), 168);
+  var ttlSec = Math.min(21600, ttlHours * 3600);
+  var id = osRandomId_('', 4);
+  var rec = {
+    id: id,
+    title: title,
+    content: content,
+    language: language,
+    burnAfterRead: burnAfterRead,
+    views: 0,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date().getTime() + ttlHours * 3600 * 1000
+  };
+  cachePutChunked_('os_paste_' + id, JSON.stringify(rec), ttlSec);
+  return jsonRes_(201, { ok: true, id: id, expiresAt: rec.expiresAt });
+}
+
+function handleOsPasteGet_(id) {
+  var raw = cacheGetChunked_('os_paste_' + id);
+  if (!raw) return jsonRes_(404, { error: '指定されたペーストが見つからないか、有効期限が切れています。' });
+  var rec = JSON.parse(raw);
+  rec.views = (Number(rec.views) || 0) + 1;
+  if (rec.burnAfterRead) {
+    CacheService.getScriptCache().remove('os_paste_' + id);
+    CacheService.getScriptCache().remove('os_paste_' + id + '_m');
+  } else {
+    cachePutChunked_('os_paste_' + id, JSON.stringify(rec), 21600);
+  }
+  return jsonRes_(200, rec);
+}
+
+function handleOsDropCreate_(body) {
+  var b = parseJsonBody_(body);
+  var dataBase64 = String(b.dataBase64 || '');
+  if (!dataBase64) return jsonRes_(400, { error: 'ファイルデータがありません。' });
+  var approxSize = Math.floor((dataBase64.length * 3) / 4);
+  if (dataBase64.length > 400000) {
+    return jsonRes_(413, { error: 'GAS版では約300KB以下のファイルのみ一時共有できます。' });
+  }
+  var filename = String(b.filename || 'file').replace(/[^A-Za-z0-9._\-\u3040-\u30ff\u4e00-\u9faf]/g, '_').slice(0, 80);
+  var mimeType = String(b.mimeType || 'application/octet-stream').slice(0, 80);
+  var ttlHours = Math.min(Math.max(Number(b.ttlHours) || 6, 1), 24);
+  var ttlSec = Math.min(21600, ttlHours * 3600);
+  var id = osRandomId_('', 4);
+  var rec = {
+    id: id,
+    filename: filename,
+    mimeType: mimeType,
+    size: approxSize,
+    dataBase64: dataBase64,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date().getTime() + ttlHours * 3600 * 1000
+  };
+  cachePutChunked_('os_drop_' + id, JSON.stringify(rec), ttlSec);
+  return jsonRes_(201, { ok: true, id: id, filename: filename, size: approxSize, expiresAt: rec.expiresAt });
+}
+
+function handleOsDropGet_(id, isDownload) {
+  var raw = cacheGetChunked_('os_drop_' + id);
+  if (!raw) return jsonRes_(404, { error: 'ファイルが見つからないか、期限切れです。' });
+  var rec = JSON.parse(raw);
+  if (isDownload) {
+    return {
+      status: 200,
+      contentType: rec.mimeType || 'application/octet-stream',
+      bodyBase64: rec.dataBase64,
+      headers: {
+        'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(rec.filename || 'file'),
+        'X-Content-Type-Options': 'nosniff'
+      }
+    };
+  }
+  return jsonRes_(200, {
+    id: rec.id,
+    filename: rec.filename,
+    mimeType: rec.mimeType,
+    size: rec.size,
+    createdAt: rec.createdAt,
+    expiresAt: rec.expiresAt,
+    downloadUrl: 'data:' + (rec.mimeType || 'application/octet-stream') + ';base64,' + rec.dataBase64
+  });
+}
+
+/* ---------- GAS kaito-os Full API Router (/api/os/*) ---------- */
+
+function handleOsApi_(pathname, method, headers, body) {
+  var m = String(method || 'GET').toUpperCase();
+  if (pathname === '/api/os/search' && m === 'GET') return handleOsSearch_(headers.__query || {});
+  if (pathname === '/api/os/wiki' && m === 'GET') return handleOsWiki_(headers.__query || {});
+  if (pathname === '/api/os/dict' && m === 'GET') return handleOsDict_(headers.__query || {});
+  if (pathname === '/api/os/translate' && m === 'POST') return handleOsTranslate_(body);
+  if (pathname === '/api/os/mail/create' && m === 'POST') return handleOsMailCreate_();
+  if (pathname === '/api/os/mail/login' && m === 'POST') return handleOsMailLogin_(body);
+  if (pathname === '/api/os/mail/messages' && m === 'GET') return handleOsMailMessages_(headers);
+  var mMailMsg = pathname.match(/^\/api\/os\/mail\/message\/([^\/]+)$/);
+  if (mMailMsg && m === 'GET') return handleOsMailMessage_(decodeURIComponent(mMailMsg[1]), headers);
+
+  if (pathname === '/api/os/paste' && m === 'POST') return handleOsPasteCreate_(body);
+  var mPaste = pathname.match(/^\/api\/os\/paste\/([^\/]+)$/);
+  if (mPaste && m === 'GET') return handleOsPasteGet_(decodeURIComponent(mPaste[1]));
+
+  if (pathname === '/api/os/drop' && m === 'POST') return handleOsDropCreate_(body);
+  var mDropDl = pathname.match(/^\/api\/os\/drop\/([^\/]+)\/download$/);
+  if (mDropDl && m === 'GET') return handleOsDropGet_(decodeURIComponent(mDropDl[1]), true);
+  var mDrop = pathname.match(/^\/api\/os\/drop\/([^\/]+)$/);
+  if (mDrop && m === 'GET') return handleOsDropGet_(decodeURIComponent(mDrop[1]), false);
+
+  var db = osLoadDb_();
+  var q = headers.__query || {};
+
+  if (pathname === '/api/os/stats' && m === 'GET') {
+    var ownerClaimed = false;
+    for (var oi = 0; oi < db.users.length; oi++) {
+      if (db.users[oi].userIdLower === OS_OWNER_ID_LOWER) ownerClaimed = true;
+    }
+    var approvedCount = 0;
+    for (var ai = 0; ai < db.apps.length; ai++) {
+      if (db.apps[ai].reviewStatus === 'approved') approvedCount++;
+    }
+    return jsonRes_(200, {
+      totalUsers: db.users.length,
+      totalApps: approvedCount,
+      ownerClaimed: ownerClaimed,
+      supabaseConfigured: false,
+      maintenanceMode: db.settings.maintenanceMode,
+      maintenanceMessage: db.settings.maintenanceMessage,
+      disabledApps: db.settings.disabledApps,
+      inviteOnly: db.settings.inviteOnly
+    });
+  }
+
+  if (pathname === '/api/os/auth/register' && m === 'POST') {
+    var rb = parseJsonBody_(body);
+    var userId = String(rb.userId || '').trim();
+    var username = String(rb.username || '').trim();
+    var password = String(rb.password || '');
+    var inviteCode = String(rb.inviteCode || '').trim().toUpperCase();
+    if (!/^[A-Za-z0-9_.\-]{3,32}$/.test(userId)) {
+      return jsonRes_(400, { error: 'ユーザーIDは3〜32文字の半角英数字・_・-・.で入力してください。' });
+    }
+    if (username.length < 2 || username.length > 24) {
+      return jsonRes_(400, { error: 'ユーザー名は2〜24文字で入力してください。' });
+    }
+    if (password.length < 6) {
+      return jsonRes_(400, { error: 'パスワードは6文字以上で入力してください。' });
+    }
+    var userIdLower = userId.toLowerCase();
+    var usernameLower = username.toLowerCase();
+    var role = (userIdLower === OS_OWNER_ID_LOWER) ? 'owner' : 'user';
+    if (role !== 'owner' && db.settings.maintenanceMode) {
+      return jsonRes_(503, { error: db.settings.maintenanceMessage });
+    }
+    if (role !== 'owner' && db.settings.inviteOnly) {
+      var foundInv = null;
+      for (var ii = 0; ii < db.invites.length; ii++) {
+        if (db.invites[ii].code.toUpperCase() === inviteCode && db.invites[ii].active) {
+          if (db.invites[ii].maxUses === 0 || db.invites[ii].usedCount < db.invites[ii].maxUses) {
+            foundInv = db.invites[ii];
+            break;
+          }
+        }
+      }
+      if (!foundInv) return jsonRes_(403, { error: '有効な招待コードが必要です。' });
+      foundInv.usedCount = (Number(foundInv.usedCount) || 0) + 1;
+    }
+    for (var ui = 0; ui < db.users.length; ui++) {
+      if (db.users[ui].userIdLower === userIdLower) return jsonRes_(409, { error: 'このユーザーIDは既に使用されています。' });
+      if (db.users[ui].usernameLower === usernameLower) return jsonRes_(409, { error: 'このユーザー名は既に使用されています。' });
+    }
+    var nowIso = new Date().toISOString();
+    var newUser = {
+      userId: userId,
+      userIdLower: userIdLower,
+      username: username,
+      usernameLower: usernameLower,
+      passwordHash: osHashPassword_(password),
+      role: role,
+      banned: false,
+      banReason: '',
+      suspendedUntil: '',
+      warningCount: 0,
+      preferredMode: null,
+      workspaceJson: {},
+      createdAt: nowIso,
+      lastLoginAt: nowIso
+    };
+    db.users.push(newUser);
+    var token = osRandomId_('', 20);
+    db.sessions.push({ tokenHash: osSha256Hex_(token), userIdLower: userIdLower, expiresAt: new Date().getTime() + OS_SESSION_TTL_MS, createdAt: nowIso });
+    osAddLog_(db, userId, 'register', userId, role);
+    osSaveDb_(db);
+    return jsonRes_(201, { token: token, user: osSanitizeUser_(newUser), totalUsers: db.users.length });
+  }
+
+  if (pathname === '/api/os/auth/login' && m === 'POST') {
+    var lb = parseJsonBody_(body);
+    var lid = String(lb.userId || '').trim().toLowerCase();
+    var lpw = String(lb.password || '');
+    var found = null;
+    for (var li = 0; li < db.users.length; li++) {
+      if (db.users[li].userIdLower === lid) { found = db.users[li]; break; }
+    }
+    if (!found || !osVerifyPassword_(lpw, found.passwordHash)) {
+      return jsonRes_(401, { error: 'ユーザーIDまたはパスワードが正しくありません。' });
+    }
+    if (found.banned) return jsonRes_(403, { error: 'このアカウントは利用停止されています。' });
+    if (osIsSuspended_(found)) return jsonRes_(403, { error: 'このアカウントは一時停止中です。' });
+    if (db.settings.maintenanceMode && found.role !== 'owner' && found.role !== 'admin') {
+      return jsonRes_(503, { error: db.settings.maintenanceMessage });
+    }
+    found.lastLoginAt = new Date().toISOString();
+    var lToken = osRandomId_('', 20);
+    db.sessions.push({ tokenHash: osSha256Hex_(lToken), userIdLower: found.userIdLower, expiresAt: new Date().getTime() + OS_SESSION_TTL_MS, createdAt: found.lastLoginAt });
+    osAddLog_(db, found.userId, 'login', found.userId, '');
+    osSaveDb_(db);
+    return jsonRes_(200, { token: lToken, user: osSanitizeUser_(found), totalUsers: db.users.length });
+  }
+
+  if (pathname === '/api/os/auth/me' && m === 'GET') {
+    var me = osAuthUser_(db, headers);
+    if (!me) return jsonRes_(401, { error: 'ログインが必要です。' });
+    return jsonRes_(200, {
+      user: osSanitizeUser_(me),
+      installed: db.installed[me.userIdLower] || {},
+      totalUsers: db.users.length
+    });
+  }
+
+  if (pathname === '/api/os/auth/logout' && m === 'POST') {
+    var outTok = osGetBearerToken_(headers);
+    if (outTok) {
+      var outHash = osSha256Hex_(outTok);
+      db.sessions = db.sessions.filter(function (s) { return s.tokenHash !== outHash; });
+      osSaveDb_(db);
+    }
+    return jsonRes_(200, { ok: true });
+  }
+
+  if (pathname === '/api/os/workspace' && m === 'PATCH') {
+    var wsUser = osAuthUser_(db, headers);
+    if (!wsUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var wb = parseJsonBody_(body);
+    if (wb.preferredMode === 'desktop' || wb.preferredMode === 'mobile') {
+      wsUser.preferredMode = wb.preferredMode;
+    }
+    if (wb.workspaceJson && typeof wb.workspaceJson === 'object') {
+      wsUser.workspaceJson = wb.workspaceJson;
+    }
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, user: osSanitizeUser_(wsUser) });
+  }
+
+  if (pathname === '/api/os/short' && m === 'POST') {
+    var sb = parseJsonBody_(body);
+    var targetUrl = String(sb.targetUrl || '').trim();
+    if (!osIsSafeHttpUrl_(targetUrl) || targetUrl.length > 2000) {
+      return jsonRes_(400, { error: '有効な http:// または https:// URLを入力してください。' });
+    }
+    var sUser = osAuthUser_(db, headers);
+    var code = osRandomId_('', 3);
+    var sRec = { code: code, targetUrl: targetUrl, authorId: sUser ? sUser.userId : 'guest', clicks: 0, createdAt: new Date().toISOString() };
+    db.shorts.unshift(sRec);
+    osSaveDb_(db);
+    return jsonRes_(201, { ok: true, short: sRec });
+  }
+
+  if (pathname === '/api/os/shorts' && m === 'GET') {
+    var slUser = osAuthUser_(db, headers);
+    if (!slUser) return jsonRes_(200, { shorts: [] });
+    var mine = db.shorts.filter(function (s) { return s.authorId === slUser.userId; }).slice(0, 50);
+    return jsonRes_(200, { shorts: mine });
+  }
+
+  if (pathname === '/api/os/link/me' && m === 'GET') {
+    var lmUser = osAuthUser_(db, headers);
+    if (!lmUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var page = null;
+    for (var pi = 0; pi < db.links.length; pi++) {
+      if (db.links[pi].authorIdLower === lmUser.userIdLower) { page = db.links[pi]; break; }
+    }
+    return jsonRes_(200, { page: page });
+  }
+
+  if (pathname === '/api/os/link/me' && m === 'PUT') {
+    var luUser = osAuthUser_(db, headers);
+    if (!luUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var lpb = parseJsonBody_(body);
+    var slug = String(lpb.slug || luUser.userIdLower).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+    if (slug.length < 2 || slug.length > 32) return jsonRes_(400, { error: 'スラッグは2〜32文字の半角英数字・_・-で指定してください。' });
+    for (var ci = 0; ci < db.links.length; ci++) {
+      if (db.links[ci].slug === slug && db.links[ci].authorIdLower !== luUser.userIdLower) {
+        return jsonRes_(409, { error: 'このURLスラッグは既に使われています。' });
+      }
+    }
+    var rawItems = Array.isArray(lpb.items) ? lpb.items.slice(0, 20) : [];
+    var items = [];
+    for (var rii = 0; rii < rawItems.length; rii++) {
+      var it = rawItems[rii];
+      if (it && String(it.label || '').trim() && osIsSafeHttpUrl_(it.url)) {
+        items.push({ label: String(it.label).trim().slice(0, 60), url: String(it.url).trim().slice(0, 500) });
+      }
+    }
+    var accent = /^#[0-9a-fA-F]{6}$/.test(String(lpb.accent || '')) ? String(lpb.accent) : '#dc2626';
+    var pageObj = null;
+    for (var exi = 0; exi < db.links.length; exi++) {
+      if (db.links[exi].authorIdLower === luUser.userIdLower) { pageObj = db.links[exi]; break; }
+    }
+    if (pageObj) {
+      pageObj.slug = slug;
+      pageObj.title = String(lpb.title || luUser.username).trim().slice(0, 60);
+      pageObj.bio = String(lpb.bio || '').trim().slice(0, 300);
+      pageObj.accent = accent;
+      pageObj.items = items;
+      pageObj.updatedAt = new Date().toISOString();
+    } else {
+      pageObj = {
+        slug: slug,
+        authorIdLower: luUser.userIdLower,
+        title: String(lpb.title || luUser.username).trim().slice(0, 60),
+        bio: String(lpb.bio || '').trim().slice(0, 300),
+        accent: accent,
+        items: items,
+        updatedAt: new Date().toISOString()
+      };
+      db.links.push(pageObj);
+    }
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, page: pageObj });
+  }
+
+  if (pathname === '/api/os/apps' && m === 'GET') {
+    var apUser = osAuthUser_(db, headers);
+    var includeAll = (q.all === '1') && apUser && osCanViewMod_(apUser.role);
+    var sort = String(q.sort || 'new');
+    var kw = String(q.q || '').trim().toLowerCase();
+    var apps = db.apps.filter(function (a) {
+      if (!includeAll && a.reviewStatus !== 'approved') return false;
+      if (kw && String(a.name || '').toLowerCase().indexOf(kw) < 0 && String(a.description || '').toLowerCase().indexOf(kw) < 0) return false;
+      return true;
+    }).map(function (a) {
+      var inst = (apUser && db.installed[apUser.userIdLower] && db.installed[apUser.userIdLower][a.id]) || null;
+      return {
+        id: a.id, name: a.name, description: a.description, authorId: a.authorId, authorName: a.authorName,
+        category: a.category, version: a.version, icon: a.icon, code: a.code, isAdult: Boolean(a.isAdult),
+        reviewStatus: a.reviewStatus, reviewNote: a.reviewNote, downloads: Number(a.downloads || 0),
+        createdAt: a.createdAt, updatedAt: a.updatedAt,
+        installedVersion: inst ? inst.version : null
+      };
+    });
+    apps.sort(function (a, b) {
+      if (sort === 'popular') return (b.downloads || 0) - (a.downloads || 0);
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    return jsonRes_(200, { apps: apps });
+  }
+
+  if (pathname === '/api/os/apps/publish' && m === 'POST') {
+    var pbUser = osAuthUser_(db, headers);
+    if (!pbUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var pb = parseJsonBody_(body);
+    var name = String(pb.name || '').trim().slice(0, 40);
+    var code = String(pb.code || '').slice(0, 80000);
+    if (name.length < 2) return jsonRes_(400, { error: 'アプリ名は2文字以上で入力してください。' });
+    if (/(coinhive|cryptonight|webminer|new\s+WebSocket\s*\(|socket\.io|discord(?:app)?\.com\/api\/webhooks)/i.test(code)) {
+      return jsonRes_(400, { error: '規約違反または危険なコードが含まれているため公開できません。' });
+    }
+    var appRec = null;
+    if (pb.id) {
+      for (var fi = 0; fi < db.apps.length; fi++) {
+        if (db.apps[fi].id === pb.id && db.apps[fi].authorId.toLowerCase() === pbUser.userIdLower) {
+          appRec = db.apps[fi];
+          break;
+        }
+      }
+    }
+    var nowIsoP = new Date().toISOString();
+    if (appRec) {
+      appRec.name = name;
+      appRec.description = String(pb.description || '').slice(0, 500);
+      appRec.category = String(pb.category || 'ツール');
+      appRec.version = String(pb.version || '1.0.0');
+      appRec.icon = String(pb.icon || '');
+      appRec.code = code;
+      appRec.isAdult = Boolean(pb.isAdult);
+      appRec.updatedAt = nowIsoP;
+    } else {
+      appRec = {
+        id: osRandomId_('app-', 5),
+        name: name,
+        description: String(pb.description || '').slice(0, 500),
+        authorId: pbUser.userId,
+        authorName: pbUser.username,
+        category: String(pb.category || 'ツール'),
+        version: String(pb.version || '1.0.0'),
+        icon: String(pb.icon || ''),
+        code: code,
+        isAdult: Boolean(pb.isAdult),
+        reviewStatus: 'approved',
+        reviewNote: '自動安全審査を通過しました',
+        downloads: 0,
+        createdAt: nowIsoP,
+        updatedAt: nowIsoP
+      };
+      db.apps.push(appRec);
+    }
+    osAddLog_(db, pbUser.userId, 'app_publish', appRec.id, appRec.name);
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, id: appRec.id, app: appRec });
+  }
+
+  var mAppInst = pathname.match(/^\/api\/os\/apps\/([^\/]+)\/install$/);
+  if (mAppInst) {
+    var iUser = osAuthUser_(db, headers);
+    if (!iUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var targetId = decodeURIComponent(mAppInst[1]);
+    if (!db.installed[iUser.userIdLower]) db.installed[iUser.userIdLower] = {};
+    if (m === 'DELETE') {
+      delete db.installed[iUser.userIdLower][targetId];
+      osSaveDb_(db);
+      return jsonRes_(200, { ok: true });
+    }
+    if (m === 'POST') {
+      var foundApp = null;
+      for (var k = 0; k < db.apps.length; k++) {
+        if (db.apps[k].id === targetId && db.apps[k].reviewStatus === 'approved') { foundApp = db.apps[k]; break; }
+      }
+      if (!foundApp) return jsonRes_(404, { error: 'アプリが見つかりません。' });
+      var already = Boolean(db.installed[iUser.userIdLower][targetId]);
+      db.installed[iUser.userIdLower][targetId] = { version: foundApp.version, installedAt: new Date().toISOString() };
+      if (!already) foundApp.downloads = (Number(foundApp.downloads) || 0) + 1;
+      osSaveDb_(db);
+      return jsonRes_(200, { ok: true, version: foundApp.version });
+    }
+  }
+
+  var mAppDel = pathname.match(/^\/api\/os\/apps\/([^\/]+)$/);
+  if (mAppDel && m === 'DELETE') {
+    var dUser = osAuthUser_(db, headers);
+    if (!dUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var delId = decodeURIComponent(mAppDel[1]);
+    var delIdx = -1;
+    for (var di2 = 0; di2 < db.apps.length; di2++) {
+      if (db.apps[di2].id === delId) { delIdx = di2; break; }
+    }
+    if (delIdx < 0) return jsonRes_(404, { error: 'アプリが見つかりません。' });
+    var delApp = db.apps[delIdx];
+    if (delApp.authorId.toLowerCase() !== dUser.userIdLower && !osCanDeleteApps_(dUser.role)) {
+      return jsonRes_(403, { error: 'アプリ削除権限がありません。' });
+    }
+    db.apps.splice(delIdx, 1);
+    osAddLog_(db, dUser.userId, 'app_delete', delId, delApp.name);
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true });
+  }
+
+  if (pathname === '/api/os/drafts') {
+    var drUser = osAuthUser_(db, headers);
+    if (!drUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    if (m === 'GET') {
+      return jsonRes_(200, { drafts: db.drafts.filter(function (d) { return d.authorIdLower === drUser.userIdLower; }) });
+    }
+    if (m === 'POST') {
+      var drb = parseJsonBody_(body);
+      var drId = String(drb.id || osRandomId_('dr-', 5));
+      var drRec = {
+        id: drId,
+        authorIdLower: drUser.userIdLower,
+        name: String(drb.name || '無題アプリ').slice(0, 40),
+        description: String(drb.description || '').slice(0, 500),
+        category: String(drb.category || 'ツール'),
+        version: String(drb.version || '1.0.0'),
+        icon: String(drb.icon || ''),
+        code: String(drb.code || '').slice(0, 60000),
+        isAdult: Boolean(drb.isAdult),
+        updatedAt: new Date().toISOString()
+      };
+      var replaced = false;
+      for (var drI = 0; drI < db.drafts.length; drI++) {
+        if (db.drafts[drI].id === drId && db.drafts[drI].authorIdLower === drUser.userIdLower) {
+          db.drafts[drI] = drRec;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) db.drafts.push(drRec);
+      osSaveDb_(db);
+      return jsonRes_(200, { ok: true, draft: drRec });
+    }
+  }
+
+  var mDraftDel = pathname.match(/^\/api\/os\/drafts\/([^\/]+)$/);
+  if (mDraftDel && m === 'DELETE') {
+    var ddUser = osAuthUser_(db, headers);
+    if (!ddUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var ddId = decodeURIComponent(mDraftDel[1]);
+    db.drafts = db.drafts.filter(function (d) { return !(d.id === ddId && d.authorIdLower === ddUser.userIdLower); });
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true });
+  }
+
+  if (pathname === '/api/os/reports' && m === 'POST') {
+    var rpUser = osAuthUser_(db, headers);
+    if (!rpUser) return jsonRes_(401, { error: 'ログインが必要です。' });
+    var rpb = parseJsonBody_(body);
+    var rep = {
+      id: osRandomId_('rep-', 5),
+      reporterId: rpUser.userId,
+      reporterName: rpUser.username,
+      targetType: String(rpb.targetType || 'other'),
+      targetId: String(rpb.targetId || '').slice(0, 80),
+      reason: String(rpb.reason || '').trim().slice(0, 600),
+      status: 'open',
+      resolutionNote: '',
+      resolvedBy: '',
+      createdAt: new Date().toISOString(),
+      resolvedAt: ''
+    };
+    db.reports.unshift(rep);
+    osAddLog_(db, rpUser.userId, 'report_submit', rep.targetType + ':' + rep.targetId, rep.reason.slice(0, 80));
+    osSaveDb_(db);
+    return jsonRes_(201, { ok: true, report: rep });
+  }
+
+  if (pathname === '/api/os/mod/reports' && m === 'GET') {
+    var mrUser = osAuthUser_(db, headers);
+    if (!mrUser || !osCanViewMod_(mrUser.role)) return jsonRes_(403, { error: '権限がありません。' });
+    return jsonRes_(200, { reports: db.reports });
+  }
+
+  var mModRep = pathname.match(/^\/api\/os\/mod\/reports\/([^\/]+)$/);
+  if (mModRep && m === 'PATCH') {
+    var mru = osAuthUser_(db, headers);
+    if (!mru || !osCanViewMod_(mru.role)) return jsonRes_(403, { error: '権限がありません。' });
+    var rid = decodeURIComponent(mModRep[1]);
+    var mrBody = parseJsonBody_(body);
+    var targetRep = null;
+    for (var rr = 0; rr < db.reports.length; rr++) {
+      if (db.reports[rr].id === rid) { targetRep = db.reports[rr]; break; }
+    }
+    if (!targetRep) return jsonRes_(404, { error: '報告が見つかりません。' });
+    if (mrBody.status === 'open' || mrBody.status === 'resolved' || mrBody.status === 'dismissed') targetRep.status = mrBody.status;
+    targetRep.resolutionNote = String(mrBody.resolutionNote || '').trim().slice(0, 400);
+    targetRep.resolvedBy = mru.userId;
+    targetRep.resolvedAt = new Date().toISOString();
+    osAddLog_(db, mru.userId, 'report_update', targetRep.id, targetRep.status);
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, report: targetRep });
+  }
+
+  if (pathname === '/api/os/mod/logs' && m === 'GET') {
+    var lgUser = osAuthUser_(db, headers);
+    if (!lgUser || !osCanViewMod_(lgUser.role)) return jsonRes_(403, { error: '権限がありません。' });
+    return jsonRes_(200, { logs: db.logs.slice().reverse().slice(0, 200) });
+  }
+
+  if (pathname === '/api/os/owner/users' && m === 'GET') {
+    var ouUser = osAuthUser_(db, headers);
+    if (!ouUser || !osCanManageUsers_(ouUser.role)) return jsonRes_(403, { error: 'ユーザー管理はオーナー専用です。' });
+    return jsonRes_(200, { users: db.users.map(osSanitizeUser_) });
+  }
+
+  var mOwnerForce = pathname.match(/^\/api\/os\/owner\/users\/([^\/]+)\/force-logout$/);
+  if (mOwnerForce && m === 'POST') {
+    var ofUser = osAuthUser_(db, headers);
+    if (!ofUser || !osCanManageUsers_(ofUser.role)) return jsonRes_(403, { error: 'ユーザー管理はオーナー専用です。' });
+    var ftLower = decodeURIComponent(mOwnerForce[1]).toLowerCase();
+    var before = db.sessions.length;
+    db.sessions = db.sessions.filter(function (s) { return s.userIdLower !== ftLower; });
+    var revoked = before - db.sessions.length;
+    osAddLog_(db, ofUser.userId, 'force_logout', ftLower, revoked + 'セッション失効');
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, revoked: revoked });
+  }
+
+  var mOwnerUser = pathname.match(/^\/api\/os\/owner\/users\/([^\/]+)$/);
+  if (mOwnerUser && m === 'PATCH') {
+    var omu = osAuthUser_(db, headers);
+    if (!omu || !osCanManageUsers_(omu.role)) return jsonRes_(403, { error: 'ユーザー管理はオーナー専用です。' });
+    var tLower = decodeURIComponent(mOwnerUser[1]).toLowerCase();
+    if (tLower === OS_OWNER_ID_LOWER) return jsonRes_(400, { error: 'オーナー自身の権限・停止状態は変更できません。' });
+    var tUser = null;
+    for (var ti = 0; ti < db.users.length; ti++) {
+      if (db.users[ti].userIdLower === tLower) { tUser = db.users[ti]; break; }
+    }
+    if (!tUser) return jsonRes_(404, { error: 'ユーザーが見つかりません。' });
+    var ob = parseJsonBody_(body);
+    if (ob.role === 'admin' || ob.role === 'moderator' || ob.role === 'user') tUser.role = ob.role;
+    if (typeof ob.banned === 'boolean') {
+      tUser.banned = ob.banned;
+      tUser.banReason = String(ob.banReason || '').trim().slice(0, 200);
+      if (tUser.banned) db.sessions = db.sessions.filter(function (s) { return s.userIdLower !== tLower; });
+    }
+    if (typeof ob.suspendedHours === 'number') {
+      if (ob.suspendedHours <= 0) {
+        tUser.suspendedUntil = '';
+      } else {
+        tUser.suspendedUntil = new Date(new Date().getTime() + Math.min(ob.suspendedHours, 24 * 365) * 3600000).toISOString();
+        db.sessions = db.sessions.filter(function (s) { return s.userIdLower !== tLower; });
+      }
+    }
+    if (ob.addWarning === true) tUser.warningCount = (Number(tUser.warningCount) || 0) + 1;
+    osAddLog_(db, omu.userId, 'owner_update_user', tUser.userId, '');
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, user: osSanitizeUser_(tUser) });
+  }
+
+  var mOwnerApp = pathname.match(/^\/api\/os\/owner\/apps\/([^\/]+)$/);
+  if (mOwnerApp && m === 'PATCH') {
+    var oaUser = osAuthUser_(db, headers);
+    if (!oaUser || !osCanDeleteApps_(oaUser.role)) return jsonRes_(403, { error: '権限がありません。' });
+    var oaId = decodeURIComponent(mOwnerApp[1]);
+    var oab = parseJsonBody_(body);
+    var targetApp = null;
+    for (var oai = 0; oai < db.apps.length; oai++) {
+      if (db.apps[oai].id === oaId) { targetApp = db.apps[oai]; break; }
+    }
+    if (!targetApp) return jsonRes_(404, { error: 'アプリが見つかりません。' });
+    if (oab.reviewStatus !== 'approved' && oab.reviewStatus !== 'hidden' && oab.reviewStatus !== 'rejected') {
+      return jsonRes_(400, { error: '無効なステータスです。' });
+    }
+    targetApp.reviewStatus = oab.reviewStatus;
+    if (typeof oab.reviewNote === 'string') targetApp.reviewNote = oab.reviewNote.trim().slice(0, 300);
+    targetApp.updatedAt = new Date().toISOString();
+    osAddLog_(db, oaUser.userId, 'app_review', oaId, targetApp.reviewStatus);
+    osSaveDb_(db);
+    return jsonRes_(200, { ok: true, app: targetApp });
+  }
+
+  if (pathname === '/api/os/owner/settings') {
+    var osUser = osAuthUser_(db, headers);
+    if (m === 'GET') {
+      if (!osUser || !osCanDeleteApps_(osUser.role)) return jsonRes_(403, { error: '権限がありません。' });
+      return jsonRes_(200, { settings: db.settings });
+    }
+    if (m === 'PATCH') {
+      if (!osUser || !osCanManageUsers_(osUser.role)) return jsonRes_(403, { error: 'システム設定の変更はオーナー専用です。' });
+      var osb = parseJsonBody_(body);
+      if (typeof osb.maintenanceMode === 'boolean') db.settings.maintenanceMode = osb.maintenanceMode;
+      if (typeof osb.maintenanceMessage === 'string') db.settings.maintenanceMessage = osb.maintenanceMessage.trim().slice(0, 200) || osDefaultSettings_().maintenanceMessage;
+      if (typeof osb.inviteOnly === 'boolean') db.settings.inviteOnly = osb.inviteOnly;
+      if (Array.isArray(osb.disabledApps)) db.settings.disabledApps = osb.disabledApps.slice(0, 50);
+      osAddLog_(db, osUser.userId, 'settings_update', 'system', '');
+      osSaveDb_(db);
+      return jsonRes_(200, { ok: true, settings: db.settings });
+    }
+  }
+
+  if (pathname === '/api/os/owner/invites') {
+    var ivUser = osAuthUser_(db, headers);
+    if (!ivUser || !osCanManageUsers_(ivUser.role)) return jsonRes_(403, { error: '招待コード管理はオーナー専用です。' });
+    if (m === 'GET') return jsonRes_(200, { invites: db.invites });
+    if (m === 'POST') {
+      var ivb = parseJsonBody_(body);
+      var maxUses = Number(ivb.maxUses);
+      if (!isFinite(maxUses) || maxUses < 0) maxUses = 1;
+      maxUses = Math.min(Math.floor(maxUses), 1000);
+      var inv = {
+        code: 'KAITO-' + osRandomId_('', 4).toUpperCase(),
+        createdBy: ivUser.userId,
+        createdAt: new Date().toISOString(),
+        maxUses: maxUses,
+        usedCount: 0,
+        active: true,
+        note: String(ivb.note || '').trim().slice(0, 80)
+      };
+      db.invites.unshift(inv);
+      osAddLog_(db, ivUser.userId, 'invite_create', inv.code, inv.note);
+      osSaveDb_(db);
+      return jsonRes_(201, { ok: true, invite: inv });
+    }
+  }
+
+  var mInvDel = pathname.match(/^\/api\/os\/owner\/invites\/([^\/]+)$/);
+  if (mInvDel && m === 'DELETE') {
+    var idUser = osAuthUser_(db, headers);
+    if (!idUser || !osCanManageUsers_(idUser.role)) return jsonRes_(403, { error: '招待コード無効化はオーナー専用です。' });
+    var invCode = decodeURIComponent(mInvDel[1]).trim().toUpperCase();
+    for (var ivi = 0; ivi < db.invites.length; ivi++) {
+      if (db.invites[ivi].code.toUpperCase() === invCode) {
+        db.invites[ivi].active = false;
+        osSaveDb_(db);
+        return jsonRes_(200, { ok: true, invite: db.invites[ivi] });
+      }
+    }
+    return jsonRes_(404, { error: '招待コードが見つかりません。' });
+  }
+
+  return jsonRes_(501, { ok: false, error: 'この機能はGAS版では非対応です' });
+}
+
+/* ---------- Bilibili Read-Only Browse / Metadata / Images ---------- */
+
+function biliFetchJson_(url, referer) {
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'get',
+    muteHttpExceptions: true,
+    headers: {
+      'User-Agent': NICO_UA,
+      'Referer': referer || 'https://www.bilibili.com/',
+      'Accept': 'application/json, text/plain, */*'
+    }
+  });
+  return JSON.parse(resp.getContentText() || '{}');
+}
+
+function biliNormalizePic_(pic) {
+  var raw = String(pic || '');
+  if (!raw) return '';
+  if (raw.indexOf('//') === 0) raw = 'https:' + raw;
+  return '/api/bili/image?url=' + encodeURIComponent(raw);
+}
+
+function biliMapArchive_(item) {
+  var durSec = Number(item.duration || 0) || 0;
+  return {
+    bvid: String(item.bvid || ''),
+    aid: Number(item.aid || 0),
+    cid: item.cid ? Number(item.cid) : undefined,
+    title: stripHtmlTags_(item.title || ''),
+    pic: biliNormalizePic_(item.pic || ''),
+    desc: stripHtmlTags_(item.desc || ''),
+    duration: durSec,
+    durationText: formatSecToDuration_(durSec),
+    pubdate: Number(item.pubdate || item.ctime || 0),
+    tname: String(item.tname || item.tname_v2 || ''),
+    owner: {
+      mid: Number((item.owner && item.owner.mid) || 0),
+      name: String((item.owner && item.owner.name) || ''),
+      face: biliNormalizePic_((item.owner && item.owner.face) || '')
+    },
+    stat: {
+      view: Number((item.stat && item.stat.view) || 0),
+      danmaku: Number((item.stat && item.stat.danmaku) || 0),
+      like: Number((item.stat && item.stat.like) || 0),
+      favorite: Number((item.stat && item.stat.favorite) || 0)
+    }
+  };
+}
+
+function biliMapSearch_(item) {
+  var durParts = String(item.duration || '0:0').split(':');
+  var sec = 0;
+  for (var i = 0; i < durParts.length; i++) sec = sec * 60 + (parseInt(durParts[i], 10) || 0);
+  return {
+    bvid: String(item.bvid || ''),
+    aid: Number(item.aid || 0),
+    title: stripHtmlTags_(item.title || ''),
+    pic: biliNormalizePic_(item.pic || ''),
+    desc: stripHtmlTags_(item.description || ''),
+    duration: sec,
+    durationText: formatSecToDuration_(sec),
+    pubdate: Number(item.pubdate || item.senddate || 0),
+    tname: String(item.typename || ''),
+    owner: {
+      mid: Number(item.mid || 0),
+      name: String(item.author || ''),
+      face: biliNormalizePic_(item.upic || '')
+    },
+    stat: {
+      view: Number(item.play || 0),
+      danmaku: Number(item.video_review || item.danmaku || 0),
+      like: Number(item.like || 0),
+      favorite: Number(item.favorites || 0)
+    }
+  };
+}
+
+function handleBiliApi_(pathname, method, query, reqHeaders, body) {
+  if (pathname === '/api/bili/health') {
+    return jsonRes_(200, { ok: true, ytdlpAvailable: false, ffmpegAvailable: false, defaultEngine: 'pure-hls' });
+  }
+  if (pathname === '/api/bili/hotwords') {
+    try {
+      var hw = biliFetchJson_('https://s.search.bilibili.com/main/hotword');
+      var list = Array.isArray(hw.list) ? hw.list.slice(0, 10).map(function (x) {
+        return { keyword: String(x.keyword || x.show_name || ''), showName: String(x.show_name || x.keyword || '') };
+      }) : [];
+      return jsonRes_(200, { list: list });
+    } catch (e) { return jsonRes_(200, { list: [] }); }
+  }
+  if (pathname === '/api/bili/popular') {
+    var pn = Math.min(20, Math.max(1, parseInt(query.pn || '1', 10) || 1));
+    var ps = Math.min(40, Math.max(1, parseInt(query.ps || '20', 10) || 20));
+    var pj = biliFetchJson_('https://api.bilibili.com/x/web-interface/popular?pn=' + pn + '&ps=' + ps);
+    var pList = (pj.data && Array.isArray(pj.data.list)) ? pj.data.list.map(biliMapArchive_) : [];
+    return jsonRes_(200, { list: pList, noMore: Boolean(pj.data && pj.data.no_more) });
+  }
+  if (pathname === '/api/bili/ranking') {
+    var rid = parseInt(query.rid || '0', 10) || 0;
+    var rj = biliFetchJson_('https://api.bilibili.com/x/web-interface/ranking/v2?rid=' + rid + '&type=all');
+    var rList = (rj.data && Array.isArray(rj.data.list)) ? rj.data.list.slice(0, 40).map(biliMapArchive_) : [];
+    return jsonRes_(200, { list: rList, rid: rid });
+  }
+  if (pathname === '/api/bili/search') {
+    var kw = String(query.keyword || '').trim().slice(0, 100);
+    if (!kw) return jsonRes_(400, { error: '検索キーワードを入力してください。' });
+    var sp = Math.min(50, Math.max(1, parseInt(query.page || '1', 10) || 1));
+    var order = String(query.order || 'totalrank');
+    var dur = parseInt(query.duration || '0', 10) || 0;
+    var sj = biliFetchJson_(
+      'https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=' + encodeURIComponent(kw) +
+      '&page=' + sp + '&order=' + encodeURIComponent(order) + '&duration=' + dur,
+      'https://search.bilibili.com/'
+    );
+    var rawR = (sj.data && Array.isArray(sj.data.result)) ? sj.data.result : [];
+    var results = rawR.filter(function (x) { return x && x.bvid; }).map(biliMapSearch_);
+    return jsonRes_(200, {
+      keyword: kw,
+      page: Number((sj.data && sj.data.page) || sp),
+      pageSize: Number((sj.data && sj.data.pagesize) || 20),
+      numResults: Number((sj.data && sj.data.numResults) || results.length),
+      numPages: Math.min(50, Number((sj.data && sj.data.numPages) || 1)),
+      results: results
+    });
+  }
+  var mBiliVid = pathname.match(/^\/api\/bili\/video\/([^\/]+)$/);
+  if (mBiliVid) {
+    var vid = decodeURIComponent(mBiliVid[1]);
+    var qParam = /^av\d+$/i.test(vid) ? ('aid=' + vid.slice(2)) : ('bvid=' + encodeURIComponent(vid));
+    var vj = biliFetchJson_('https://api.bilibili.com/x/web-interface/view?' + qParam);
+    if (!vj || vj.code !== 0 || !vj.data) return jsonRes_(404, { error: '動画情報が見つかりませんでした。' });
+    var d = vj.data;
+    var pages = Array.isArray(d.pages) ? d.pages.map(function (p) {
+      return { cid: Number(p.cid), page: Number(p.page), part: String(p.part || ('P' + p.page)), duration: Number(p.duration || 0) };
+    }) : [{ cid: Number(d.cid), page: 1, part: 'P1', duration: Number(d.duration || 0) }];
+    var rel = [];
+    try {
+      var relJ = biliFetchJson_('https://api.bilibili.com/x/web-interface/archive/related?' + qParam);
+      if (Array.isArray(relJ.data)) rel = relJ.data.slice(0, 20).map(biliMapArchive_);
+    } catch (e) {}
+    return jsonRes_(200, {
+      bvid: String(d.bvid || vid), aid: Number(d.aid || 0), cid: Number(d.cid || (pages[0] && pages[0].cid) || 0),
+      title: stripHtmlTags_(d.title || ''), pic: biliNormalizePic_(d.pic || ''), desc: String(d.desc || ''),
+      duration: Number(d.duration || 0), durationText: formatSecToDuration_(Number(d.duration || 0)),
+      pubdate: Number(d.pubdate || d.ctime || 0), tname: String(d.tname || ''), copyright: Number(d.copyright || 1),
+      owner: { mid: Number((d.owner && d.owner.mid) || 0), name: String((d.owner && d.owner.name) || ''), face: biliNormalizePic_((d.owner && d.owner.face) || '') },
+      stat: {
+        view: Number((d.stat && d.stat.view) || 0), danmaku: Number((d.stat && d.stat.danmaku) || 0),
+        reply: Number((d.stat && d.stat.reply) || 0), favorite: Number((d.stat && d.stat.favorite) || 0),
+        coin: Number((d.stat && d.stat.coin) || 0), share: Number((d.stat && d.stat.share) || 0),
+        like: Number((d.stat && d.stat.like) || 0)
+      },
+      pages: pages, tags: [], related: rel
+    });
+  }
+  if (pathname === '/api/bili/replies') {
+    var aid = String(query.aid || '');
+    if (!/^\d+$/.test(aid)) return jsonRes_(400, { error: 'Invalid aid' });
+    var sortR = query.sort === '0' ? '0' : '2';
+    var pnR = Math.min(20, Math.max(1, parseInt(query.pn || '1', 10) || 1));
+    var repJ = biliFetchJson_('https://api.bilibili.com/x/v2/reply?type=1&oid=' + aid + '&sort=' + sortR + '&ps=20&pn=' + pnR);
+    var rRaw = (repJ.data && Array.isArray(repJ.data.replies)) ? repJ.data.replies : [];
+    var rOut = rRaw.map(function (r) {
+      return {
+        rpid: Number(r.rpid || 0),
+        member: {
+          mid: Number((r.member && r.member.mid) || 0),
+          uname: String((r.member && r.member.uname) || ''),
+          avatar: biliNormalizePic_((r.member && r.member.avatar) || ''),
+          level: Number((r.member && r.member.level_info && r.member.level_info.current_level) || 0)
+        },
+        message: String((r.content && r.content.message) || ''),
+        like: Number(r.like || 0), ctime: Number(r.ctime || 0), rcount: Number(r.rcount || 0), replies: []
+      };
+    });
+    return jsonRes_(200, { total: Number((repJ.data && repJ.data.page && repJ.data.page.count) || rOut.length), page: pnR, list: rOut });
+  }
+  if (pathname === '/api/bili/danmaku') {
+    var cid = String(query.cid || '').trim();
+    if (!/^\d+$/.test(cid)) return jsonRes_(400, { error: 'Invalid cid' });
+    try {
+      var dmResp = UrlFetchApp.fetch('https://api.bilibili.com/x/v1/dm/list.so?oid=' + cid, {
+        muteHttpExceptions: true,
+        headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.bilibili.com/' }
+      });
+      var dmXml = dmResp.getResponseCode() === 200 ? dmResp.getContentText('UTF-8') : '';
+      var dmItems = [];
+      if (dmXml && dmXml.indexOf('<d ') >= 0) {
+        var re = /<d p="([^"]+)">([^<]*)<\/d>/g;
+        var mDm;
+        while ((mDm = re.exec(dmXml)) !== null && dmItems.length < 1500) {
+          var attrs = mDm[1].split(',');
+          var t = parseFloat(attrs[0]);
+          var rawMode = parseInt(attrs[1], 10);
+          var dmText = osDecodeHtmlEntities_(mDm[2]).trim();
+          if (!dmText || isNaN(t)) continue;
+          var colorInt = parseInt(attrs[3], 10);
+          var hex = isNaN(colorInt) ? '#ffffff' : ('#' + ('000000' + (colorInt & 0xffffff).toString(16)).slice(-6));
+          dmItems.push({
+            id: attrs[7] || String(dmItems.length),
+            time: t,
+            mode: rawMode === 4 ? 4 : (rawMode === 5 ? 5 : 1),
+            size: parseInt(attrs[2], 10) || 25,
+            color: hex,
+            timestamp: parseInt(attrs[4], 10) || 0,
+            text: dmText
+          });
+        }
+        dmItems.sort(function (a, b) { return a.time - b.time; });
+      }
+      return jsonRes_(200, { list: dmItems });
+    } catch (e) {
+      return jsonRes_(200, { list: [] });
+    }
+  }
+  if (pathname === '/api/bili/image') {
+    return handleThumb_(String(query.url || ''), false);
+  }
+  if (pathname === '/api/bili/images/base64' && String(method || '').toUpperCase() === 'POST') {
+    var bb = parseJsonBody_(body);
+    var rawItems = Array.isArray(bb.items) ? bb.items.slice(0, 12) : [];
+    var map = {};
+    for (var bi = 0; bi < rawItems.length; bi++) {
+      var key = (typeof rawItems[bi] === 'string') ? rawItems[bi] : String((rawItems[bi] && rawItems[bi].url) || '');
+      if (!key) continue;
+      var rawU = key;
+      var qm = key.match(/[?&]url=([^&]+)/);
+      if (qm) { try { rawU = decodeURIComponent(qm[1]); } catch (e) {} }
+      try {
+        var tRes = handleThumb_(rawU, true);
+        if (tRes && tRes.status === 200 && tRes.body) {
+          var parsedT = JSON.parse(tRes.body);
+          if (parsedT.dataUrl) map[key] = parsedT.dataUrl;
+        }
+      } catch (e) {}
+    }
+    return jsonRes_(200, { map: map });
+  }
+
+  /* ---- Bilibili pure-HTTP playback (fast-dash pure-hls fMP4 + mp4-fallback) ---- */
+  if (pathname === '/api/bili/ytdlp/formats') {
+    var fmtIdInfo = biliParseVideoId_(String(query.id || ''));
+    if (!fmtIdInfo) return jsonRes_(400, { error: '無効な動画IDです（BV番号 / av番号 / bilibili動画URL）。' });
+    var fmtPage = Math.min(500, Math.max(1, parseInt(String(query.p || '1'), 10) || 1));
+    var fmtExt = biliFastDashExtract_(fmtIdInfo, fmtPage, 0);
+    if (!fmtExt) return jsonRes_(404, { error: 'フォーマット情報を取得できませんでした。' });
+    return jsonRes_(200, {
+      id: fmtIdInfo.value,
+      page: fmtPage,
+      title: fmtExt.title,
+      duration: fmtExt.duration,
+      uploader: fmtExt.uploader,
+      thumbnail: fmtExt.thumbnail,
+      extractor: 'fast-dash',
+      videoQualities: fmtExt.videoQualities,
+      audioQualities: fmtExt.audioQualities,
+      formats: fmtExt.cleanFormats,
+      ytdlpCommand: fmtExt.ytdlpCommand
+    });
+  }
+
+  if (pathname === '/api/bili/hls/start' && String(method || '').toUpperCase() === 'POST') {
+    return biliHandleHlsStart_(body);
+  }
+
+  var mBiliStatus = pathname.match(/^\/api\/bili\/hls\/status\/([^\/]+)$/);
+  if (mBiliStatus) {
+    return biliHandleHlsStatus_(decodeURIComponent(mBiliStatus[1]));
+  }
+
+  var mBiliDlJob = pathname.match(/^\/api\/bili\/hls\/download\/([^\/]+)$/);
+  if (mBiliDlJob) {
+    return biliHandleHlsDownload_(decodeURIComponent(mBiliDlJob[1]), query);
+  }
+
+  var mBiliDlMedia = pathname.match(/^\/api\/bili\/hls\/download-media\/([^\/]+)$/);
+  if (mBiliDlMedia) {
+    return biliHandleHlsDownloadMedia_(decodeURIComponent(mBiliDlMedia[1]), query);
+  }
+
+  var mBiliProg = pathname.match(/^\/api\/bili\/download\/progressive\/([^\/]+)$/);
+  if (mBiliProg) {
+    return biliHandleProgressiveDownload_(decodeURIComponent(mBiliProg[1]), query);
+  }
+
+  var mBiliFile = pathname.match(/^\/api\/bili\/hls\/([^\/]+)\/([^\/]+)$/);
+  if (mBiliFile) {
+    return biliHandleHlsFile_(decodeURIComponent(mBiliFile[1]), decodeURIComponent(mBiliFile[2]), reqHeaders);
+  }
+
+  return jsonRes_(501, { ok: false, error: 'このbilibili機能はGAS版では非対応です（ffmpeg変換等）' });
+}
+
+/* ---------- Bilibili Pure-HTTP Helpers (no ffmpeg / yt-dlp) ---------- */
+
+var BILI_MEDIA_HOST_SUFFIXES_ = [
+  '.bilivideo.com', '.bilivideo.cn', '.bilivideo.net', '.akamaized.net',
+  '.hdslb.com', '.biliapi.net', '.biliimg.com', '.mirroraliov.com',
+  '.bilicdn1.com', '.bilicdn2.com', '.bilicdn3.com', '.bilicdn4.com'
+];
+
+var BILI_MAX_BYTES_ = 8 * 1024 * 1024;
+var BILI_JOB_TTL_SEC_ = 1200;
+var BILI_MEM_JOBS_ = {};
+
+function biliValidateMediaUrl_(raw) {
+  try {
+    var parts = parseUrlParts_(String(raw || ''));
+    if (!parts || parts.protocol !== 'https:') return null;
+    validatePublicUrl_(raw);
+    var host = parts.host.toLowerCase();
+    for (var i = 0; i < BILI_MEDIA_HOST_SUFFIXES_.length; i++) {
+      var sfx = BILI_MEDIA_HOST_SUFFIXES_[i];
+      if (host === sfx.slice(1) || host.slice(-sfx.length) === sfx) {
+        return raw;
+      }
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function biliParseVideoId_(input) {
+  var trimmed = String(input || '').trim();
+  if (!trimmed) return null;
+  var mbv = trimmed.match(/(BV[0-9A-Za-z]{10})/);
+  if (mbv) return { type: 'bvid', value: mbv[1], url: 'https://www.bilibili.com/video/' + mbv[1] };
+  var mav = trimmed.match(/\bav(\d+)\b/i);
+  if (mav) return { type: 'aid', value: 'av' + mav[1], url: 'https://www.bilibili.com/video/av' + mav[1] };
+  if (/^\d{4,}$/.test(trimmed)) return { type: 'aid', value: 'av' + trimmed, url: 'https://www.bilibili.com/video/av' + trimmed };
+  return null;
+}
+
+function biliIsCodecHlsCompatible_(vcodec) {
+  var c = String(vcodec || '').toLowerCase();
+  return c.indexOf('avc1') === 0 || c.indexOf('h264') === 0;
+}
+
+function biliToCleanFormat_(f) {
+  var vcodec = String(f.vcodec || 'none');
+  var acodec = String(f.acodec || 'none');
+  var hasVideo = vcodec !== 'none';
+  var hasAudio = acodec !== 'none';
+  var isM3u8 = String(f.protocol || '').indexOf('m3u8') !== -1;
+  return {
+    formatId: String(f.format_id || ''),
+    ext: String(f.ext || ''),
+    protocol: String(f.protocol || ''),
+    width: typeof f.width === 'number' ? f.width : null,
+    height: typeof f.height === 'number' ? f.height : null,
+    fps: typeof f.fps === 'number' ? f.fps : null,
+    vcodec: vcodec,
+    acodec: acodec,
+    tbr: typeof f.tbr === 'number' ? Math.round(f.tbr * 10) / 10 : null,
+    vbr: typeof f.vbr === 'number' ? Math.round(f.vbr * 10) / 10 : null,
+    abr: typeof f.abr === 'number' ? Math.round(f.abr * 10) / 10 : null,
+    filesize: typeof f.filesize === 'number' ? f.filesize : null,
+    formatNote: String(f.format_note || (f.height ? f.height + 'p' : '')),
+    isVideoOnly: hasVideo && !hasAudio,
+    isAudioOnly: !hasVideo && hasAudio,
+    isMuxed: hasVideo && hasAudio,
+    isHlsCompatible: hasVideo ? (biliIsCodecHlsCompatible_(vcodec) || isM3u8) : acodec.toLowerCase().indexOf('mp4a') === 0
+  };
+}
+
+function biliReadU32BE_(bytes, off) {
+  return (
+    ((bytes[off] & 0xff) * 16777216) +
+    ((bytes[off + 1] & 0xff) << 16) +
+    ((bytes[off + 2] & 0xff) << 8) +
+    (bytes[off + 3] & 0xff)
+  );
+}
+
+function biliReadU16BE_(bytes, off) {
+  return ((bytes[off] & 0xff) << 8) | (bytes[off + 1] & 0xff);
+}
+
+function biliReadAscii_(bytes, off, len) {
+  var s = '';
+  for (var i = 0; i < len; i++) s += String.fromCharCode(bytes[off + i] & 0xff);
+  return s;
+}
+
+function biliParseSidxBox_(bytes, sidxOffset, sidxSize) {
+  if (sidxOffset + sidxSize > bytes.length || sidxSize < 32) return null;
+  var pos = sidxOffset + 8;
+  var version = bytes[pos] & 0xff;
+  pos += 4; // version + flags
+  pos += 4; // reference_ID
+  var timescale = biliReadU32BE_(bytes, pos);
+  pos += 4;
+  if (!timescale) return null;
+  var firstOffset = 0;
+  if (version === 0) {
+    if (pos + 8 > bytes.length) return null;
+    pos += 4; // earliest_presentation_time
+    firstOffset = biliReadU32BE_(bytes, pos);
+    pos += 4;
+  } else {
+    if (pos + 16 > bytes.length) return null;
+    pos += 8; // earliest_presentation_time
+    var hi = biliReadU32BE_(bytes, pos);
+    var lo = biliReadU32BE_(bytes, pos + 4);
+    firstOffset = hi * 4294967296 + lo;
+    pos += 8;
+  }
+  if (pos + 4 > bytes.length) return null;
+  pos += 2; // reserved
+  var refCount = biliReadU16BE_(bytes, pos);
+  pos += 2;
+  if (refCount === 0 || pos + refCount * 12 > sidxOffset + sidxSize) return null;
+  var dataOffset = sidxOffset + sidxSize + firstOffset;
+  var segments = [];
+  for (var i = 0; i < refCount; i++) {
+    var ref = biliReadU32BE_(bytes, pos);
+    pos += 4;
+    var size = ref & 0x7fffffff;
+    var subDur = biliReadU32BE_(bytes, pos);
+    pos += 4;
+    pos += 4; // SAP flags
+    if (size <= 0) return null;
+    segments.push({ offset: dataOffset, size: size, duration: subDur / timescale });
+    dataOffset += size;
+  }
+  return segments;
+}
+
+function biliFetchFmp4Index_(url, segmentBase) {
+  var probeRanges = [];
+  if (segmentBase && segmentBase.index_range) {
+    var mr = String(segmentBase.index_range).match(/^(\d+)-(\d+)$/);
+    if (mr) {
+      var endR = parseInt(mr[2], 10);
+      if (endR > 0 && endR < 512 * 1024) probeRanges.push(endR);
+    }
+  }
+  probeRanges.push(65535, 262143);
+  for (var pi = 0; pi < probeRanges.length; pi++) {
+    var probeEnd = probeRanges[pi];
+    try {
+      var resp = UrlFetchApp.fetch(url, {
+        method: 'get',
+        muteHttpExceptions: true,
+        headers: {
+          'User-Agent': NICO_UA,
+          'Referer': 'https://www.bilibili.com/',
+          'Range': 'bytes=0-' + probeEnd
+        }
+      });
+      var code = resp.getResponseCode();
+      if (code !== 200 && code !== 206) return null;
+      var hdrs = resp.getHeaders() || {};
+      var cr = String(getHeaderCaseInsensitive_(hdrs, 'content-range') || '');
+      var tm = cr.match(/\/(\d+)$/);
+      var totalSize = tm ? parseInt(tm[1], 10) : (parseInt(String(getHeaderCaseInsensitive_(hdrs, 'content-length') || '0'), 10) || 0);
+      var bytes = resp.getContent();
+      var off = 0;
+      var initEnd = 0;
+      var needMore = false;
+      while (off + 8 <= bytes.length) {
+        var boxSize = biliReadU32BE_(bytes, off);
+        var boxType = biliReadAscii_(bytes, off + 4, 4);
+        if (boxSize === 0 || boxSize === 1) break;
+        if (boxType === 'moov') {
+          if (off + boxSize > bytes.length) { needMore = true; break; }
+          initEnd = off + boxSize;
+        } else if (boxType === 'sidx') {
+          if (off + boxSize > bytes.length) { needMore = true; break; }
+          var segments = biliParseSidxBox_(bytes, off, boxSize);
+          if (!segments || initEnd <= 0) return null;
+          var maxDur = 1;
+          for (var si = 0; si < segments.length; si++) {
+            if (segments[si].duration > maxDur) maxDur = segments[si].duration;
+          }
+          var initBytes = bytes.slice(0, initEnd);
+          return {
+            totalSize: totalSize,
+            initEnd: initEnd,
+            targetDuration: Math.ceil(maxDur),
+            segments: segments,
+            initB64: initEnd <= 16384 ? Utilities.base64Encode(initBytes) : ''
+          };
+        } else if (boxType === 'moof' || boxType === 'mdat') {
+          return null;
+        }
+        off += boxSize;
+      }
+      if (!needMore) return null;
+    } catch (e) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function biliBuildFmp4MediaPlaylist_(mediaUri, index) {
+  var lines = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:7',
+    '#EXT-X-TARGETDURATION:' + index.targetDuration,
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXT-X-INDEPENDENT-SEGMENTS',
+    '#EXT-X-MAP:URI="' + mediaUri + '",BYTERANGE="' + index.initEnd + '@0"'
+  ];
+  for (var i = 0; i < index.segments.length; i++) {
+    var seg = index.segments[i];
+    lines.push('#EXTINF:' + seg.duration.toFixed(6) + ',');
+    lines.push('#EXT-X-BYTERANGE:' + seg.size + '@' + seg.offset);
+    lines.push(mediaUri);
+  }
+  lines.push('#EXT-X-ENDLIST');
+  return lines.join('\n') + '\n';
+}
+
+function biliBuildFmp4MasterPlaylist_(video, audio, videoPlaylistUri, audioPlaylistUri) {
+  var codecs = [];
+  if (video.vcodec && video.vcodec !== 'none') codecs.push(video.vcodec);
+  if (audio && audio.acodec && audio.acodec !== 'none') codecs.push(audio.acodec);
+  var bw = Math.round(((video.vbr || video.tbr || 1200) + ((audio && (audio.abr || audio.tbr)) || 128)) * 1000);
+  var res = (video.width && video.height) ? (',RESOLUTION=' + video.width + 'x' + video.height) : '';
+  var fps = video.fps ? (',FRAME-RATE=' + video.fps.toFixed(3)) : '';
+  var lines = ['#EXTM3U', '#EXT-X-VERSION:7'];
+  if (audio) {
+    lines.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="' + audioPlaylistUri + '"');
+  }
+  lines.push(
+    '#EXT-X-STREAM-INF:BANDWIDTH=' + bw + res + fps + ',CODECS="' + codecs.join(',') + '"' + (audio ? ',AUDIO="audio"' : '')
+  );
+  lines.push(videoPlaylistUri);
+  return lines.join('\n') + '\n';
+}
+
+function biliSaveJob_(job) {
+  BILI_MEM_JOBS_[job.jobId] = job;
+  try {
+    var compact = JSON.stringify(job);
+    if (compact.length < 350000) {
+      cachePutChunked_('bili_job_' + job.jobId, compact, BILI_JOB_TTL_SEC_);
+    }
+  } catch (e) {}
+}
+
+function biliLoadJob_(jobId) {
+  if (!jobId || !/^[A-Za-z0-9_-]{4,120}$/.test(jobId)) return null;
+  if (BILI_MEM_JOBS_[jobId]) return BILI_MEM_JOBS_[jobId];
+  try {
+    var raw = cacheGetChunked_('bili_job_' + jobId);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      BILI_MEM_JOBS_[jobId] = parsed;
+      return parsed;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function biliSerializeJob_(job) {
+  return {
+    jobId: job.jobId,
+    bvid: job.bvid,
+    page: job.page,
+    engine: job.engine,
+    extractor: job.extractor,
+    ffmpegAvailable: false,
+    status: job.status,
+    playlistUrl: '/api/bili/hls/' + job.jobId + '/playlist.m3u8',
+    videoPlaylistUrl: (job.engine === 'pure-hls' && job.videoM3u8) ? ('/api/bili/hls/' + job.jobId + '/video.m3u8') : undefined,
+    audioPlaylistUrl: (job.engine === 'pure-hls' && job.audioM3u8) ? ('/api/bili/hls/' + job.jobId + '/audio.m3u8') : undefined,
+    mediaUrl: job.engine === 'mp4-fallback' ? ('/api/bili/hls/' + job.jobId + '/progressive.mp4') : undefined,
+    downloadUrl: '/api/bili/hls/download/' + job.jobId,
+    segmentsReady: job.segmentsReady || 1,
+    totalSegments: job.engine === 'pure-hls' ? (job.segmentsReady || 1) : undefined,
+    duration: job.duration || 0,
+    selectedVideo: job.selectedVideo || null,
+    selectedAudio: job.selectedAudio || null,
+    videoQualities: job.videoQualities || [],
+    audioQualities: job.audioQualities || [],
+    audioOnly: Boolean(job.audioOnly),
+    allFormats: job.allFormats || [],
+    ytdlpCommand: job.ytdlpCommand || '',
+    error: job.error
+  };
+}
+
+function biliFetchProgressiveMp4Url_(bvid, page, knownCid) {
+  try {
+    var qParam = /^BV[0-9A-Za-z]{10}$/.test(bvid) ? ('bvid=' + encodeURIComponent(bvid)) : ('aid=' + encodeURIComponent(String(bvid).replace(/^av/i, '')));
+    var cid = (knownCid && knownCid > 0) ? Math.floor(knownCid) : 0;
+    if (!cid) {
+      var vj = biliFetchJson_('https://api.bilibili.com/x/web-interface/view?' + qParam);
+      var pages = (vj && vj.data && Array.isArray(vj.data.pages)) ? vj.data.pages : [];
+      var target = pages[0];
+      for (var i = 0; i < pages.length; i++) {
+        if (Number(pages[i].page) === page) { target = pages[i]; break; }
+      }
+      cid = Number((target && target.cid) || (vj && vj.data && vj.data.cid) || 0);
+    }
+    if (!cid) return null;
+    var pj = biliFetchJson_('https://api.bilibili.com/x/player/playurl?' + qParam + '&cid=' + cid + '&qn=80&fnval=1&platform=html5&high_quality=1');
+    var durl0 = pj && pj.data && pj.data.durl && pj.data.durl[0];
+    if (durl0 && typeof durl0.url === 'string') {
+      var safe = biliValidateMediaUrl_(durl0.url);
+      if (safe) return { url: safe, size: Number(durl0.size) > 0 ? Number(durl0.size) : 0 };
+    }
+  } catch (e) {}
+  return null;
+}
+
+function biliFastDashExtract_(idInfo, page, knownCid) {
+  var qParam = idInfo.type === 'bvid' ? ('bvid=' + encodeURIComponent(idInfo.value)) : ('aid=' + encodeURIComponent(idInfo.value.slice(2)));
+  var cid = (knownCid && knownCid > 0) ? Math.floor(knownCid) : 0;
+  var title = idInfo.value;
+  var duration = 0;
+  var uploader = '';
+  var thumbnail = '';
+
+  if (!cid) {
+    try {
+      var vj = biliFetchJson_('https://api.bilibili.com/x/web-interface/view?' + qParam);
+      if (!vj || vj.code !== 0 || !vj.data) return null;
+      var d = vj.data;
+      var pages = Array.isArray(d.pages) ? d.pages : [];
+      var ep = pages[0];
+      for (var pi = 0; pi < pages.length; pi++) {
+        if (Number(pages[pi].page) === page) { ep = pages[pi]; break; }
+      }
+      cid = Number((ep && ep.cid) || d.cid || 0);
+      duration = Number((ep && ep.duration) || d.duration || 0);
+      title = stripHtmlTags_(d.title || idInfo.value);
+      uploader = String((d.owner && d.owner.name) || '');
+      thumbnail = biliNormalizePic_(d.pic || '');
+    } catch (e) { return null; }
+  }
+  if (!cid) return null;
+
+  var playJson = null;
+  var playUrls = [
+    'https://api.bilibili.com/x/player/playurl?' + qParam + '&cid=' + cid + '&qn=80&fnval=4048&fnver=0&fourk=0',
+    'https://api.bilibili.com/x/player/wbi/playurl?' + qParam + '&cid=' + cid + '&qn=80&fnval=4048&fnver=0&fourk=0'
+  ];
+  for (var ui = 0; ui < playUrls.length; ui++) {
+    try {
+      var candidate = biliFetchJson_(playUrls[ui]);
+      if (candidate && candidate.code === 0 && candidate.data && candidate.data.dash && Array.isArray(candidate.data.dash.video) && candidate.data.dash.video.length > 0) {
+        playJson = candidate;
+        break;
+      }
+    } catch (e) {}
+  }
+  if (!playJson) return null;
+  var dash = playJson.data.dash;
+  if (!duration && typeof dash.duration === 'number') duration = dash.duration;
+
+  var rawFormats = [];
+  var audioRawList = [];
+  var dAud = Array.isArray(dash.audio) ? dash.audio : [];
+  for (var ai = 0; ai < dAud.length; ai++) {
+    var a = dAud[ai];
+    var aUrl = a.baseUrl || a.base_url;
+    if (!aUrl) continue;
+    var abr = a.bandwidth ? Math.round((a.bandwidth / 1000) * 10) / 10 : null;
+    var aObj = {
+      format_id: String(a.id), ext: 'm4a', protocol: 'https', url: aUrl,
+      width: null, height: null, fps: null, vcodec: 'none', acodec: String(a.codecs || 'mp4a.40.2'),
+      tbr: abr, abr: abr, vbr: null,
+      filesize: (duration && a.bandwidth) ? Math.round((duration * a.bandwidth) / 8) : null,
+      format_note: 'audio only', segment_base: a.segment_base || a.SegmentBase
+    };
+    rawFormats.push(aObj);
+    audioRawList.push(aObj);
+  }
+  var dVid = Array.isArray(dash.video) ? dash.video : [];
+  for (var vi = 0; vi < dVid.length; vi++) {
+    var v = dVid[vi];
+    var vUrl = v.baseUrl || v.base_url;
+    if (!vUrl) continue;
+    var vbr = v.bandwidth ? Math.round((v.bandwidth / 1000) * 10) / 10 : null;
+    var fps = parseFloat(String(v.frameRate || v.frame_rate || '')) || null;
+    rawFormats.push({
+      format_id: String(v.id), ext: 'mp4', protocol: 'https', url: vUrl,
+      width: Number(v.width || 0) || null, height: Number(v.height || 0) || null, fps: fps,
+      vcodec: String(v.codecs || 'avc1'), acodec: 'none',
+      tbr: vbr, vbr: vbr, abr: null,
+      filesize: (duration && v.bandwidth) ? Math.round((duration * v.bandwidth) / 8) : null,
+      format_note: (v.height ? v.height + 'p' : '') + (biliIsCodecHlsCompatible_(v.codecs) ? ' (H.264)' : ''),
+      segment_base: v.segment_base || v.SegmentBase
+    });
+  }
+
+  var cleanFormats = rawFormats.map(biliToCleanFormat_);
+  var seenQ = {};
+  var videoQualities = [];
+  var sortedV = cleanFormats.filter(function (f) { return f.isVideoOnly; }).sort(function (a, b) {
+    if (a.isHlsCompatible !== b.isHlsCompatible) return a.isHlsCompatible ? -1 : 1;
+    return (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0);
+  });
+  for (var qi = 0; qi < sortedV.length; qi++) {
+    var key = String(sortedV[qi].height || sortedV[qi].formatId);
+    if (!seenQ[key]) { seenQ[key] = true; videoQualities.push(sortedV[qi]); }
+  }
+  var audioQualities = cleanFormats.filter(function (f) { return f.isAudioOnly; }).sort(function (a, b) {
+    return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+  });
+  audioRawList.sort(function (a, b) { return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0); });
+  var targetUrl = page > 1 ? (idInfo.url + '?p=' + page) : idInfo.url;
+  return {
+    title: title, duration: duration, uploader: uploader, thumbnail: thumbnail,
+    rawFormats: rawFormats, audioRawList: audioRawList, bestAudioRaw: audioRawList[0] || null,
+    cleanFormats: cleanFormats, videoQualities: videoQualities, audioQualities: audioQualities,
+    ytdlpCommand: 'yt-dlp -f "bestvideo+bestaudio/best" "' + targetUrl + '"'
+  };
+}
+
+function biliSelectVideoFormat_(extraction, requestedFormatId, requestedHeight) {
+  var cands = extraction.rawFormats.filter(function (f) { return f.url && f.vcodec && f.vcodec !== 'none'; });
+  if (cands.length === 0) return null;
+  if (requestedFormatId) {
+    for (var i = 0; i < cands.length; i++) {
+      if (String(cands[i].format_id) === String(requestedFormatId)) return cands[i];
+    }
+  }
+  if (requestedHeight) {
+    var mh = cands.filter(function (f) { return f.height === requestedHeight; });
+    for (var j = 0; j < mh.length; j++) if (biliIsCodecHlsCompatible_(mh[j].vcodec)) return mh[j];
+    if (mh[0]) return mh[0];
+  }
+  var avc = cands.filter(function (f) { return biliIsCodecHlsCompatible_(f.vcodec); }).sort(function (a, b) {
+    return (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0);
+  });
+  for (var k = 0; k < avc.length; k++) if ((avc[k].height || 0) <= 1080) return avc[k];
+  if (avc[0]) return avc[0];
+  return cands.sort(function (a, b) { return (b.height || 0) - (a.height || 0); })[0];
+}
+
+function biliHandleHlsStart_(body) {
+  var req = parseJsonBody_(body);
+  var idInfo = biliParseVideoId_(String(req.id || ''));
+  if (!idInfo) return jsonRes_(400, { error: '無効な動画IDです（BV番号 / av番号 / bilibili動画URL）。' });
+  var page = Math.min(500, Math.max(1, parseInt(String(req.p || '1'), 10) || 1));
+  var requestedCid = (typeof req.cid === 'number' && req.cid > 0) ? Math.floor(req.cid) : 0;
+  var requestedFormatId = typeof req.formatId === 'string' ? req.formatId : '';
+  var requestedHeight = typeof req.quality === 'number' ? req.quality : 0;
+  var requestedAudioFormatId = typeof req.audioFormatId === 'string' ? req.audioFormatId : '';
+  var audioOnly = Boolean(req.audioOnly);
+
+  var extraction = biliFastDashExtract_(idInfo, page, requestedCid);
+
+  if (extraction) {
+    var selectedAudioRaw = extraction.bestAudioRaw;
+    if (requestedAudioFormatId && extraction.audioRawList.length > 0) {
+      for (var ai = 0; ai < extraction.audioRawList.length; ai++) {
+        if (String(extraction.audioRawList[ai].format_id) === requestedAudioFormatId) {
+          selectedAudioRaw = extraction.audioRawList[ai];
+          break;
+        }
+      }
+    }
+
+    if (audioOnly && selectedAudioRaw && selectedAudioRaw.url) {
+      var onlyAudioUrl = biliValidateMediaUrl_(selectedAudioRaw.url);
+      if (onlyAudioUrl) {
+        var audioCleanOnly = biliToCleanFormat_(selectedAudioRaw);
+        var audioIdxOnly = biliFetchFmp4Index_(onlyAudioUrl, selectedAudioRaw.segment_base);
+        if (audioIdxOnly) {
+          var aJobId = idInfo.value + '_p' + page + '_a' + audioCleanOnly.formatId + '_' + osRandomId_('', 4);
+          var aM3u8Only = biliBuildFmp4MediaPlaylist_('audio.m4a', audioIdxOnly);
+          var bwA = Math.round(((audioCleanOnly.abr || audioCleanOnly.tbr) || 128) * 1000);
+          var cA = (audioCleanOnly.acodec && audioCleanOnly.acodec !== 'none') ? audioCleanOnly.acodec : 'mp4a.40.2';
+          var mOnly = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=' + bwA + ',CODECS="' + cA + '"\naudio.m3u8\n';
+          var aJob = {
+            jobId: aJobId, bvid: idInfo.value, page: page, engine: 'pure-hls', extractor: 'fast-dash',
+            status: 'ready', selectedVideo: null, selectedAudio: audioCleanOnly,
+            videoQualities: extraction.videoQualities, audioQualities: extraction.audioQualities,
+            audioOnly: true, allFormats: extraction.cleanFormats, duration: extraction.duration,
+            ytdlpCommand: extraction.ytdlpCommand, segmentsReady: audioIdxOnly.segments.length,
+            audioUrl: onlyAudioUrl, audioInitB64: audioIdxOnly.initB64, audioInitEnd: audioIdxOnly.initEnd,
+            audioTotalSize: audioIdxOnly.totalSize, masterM3u8: mOnly, audioM3u8: aM3u8Only
+          };
+          biliSaveJob_(aJob);
+          return jsonRes_(200, biliSerializeJob_(aJob));
+        }
+      }
+    }
+
+    var selectedVideoRaw = biliSelectVideoFormat_(extraction, requestedFormatId, requestedHeight);
+    if (selectedVideoRaw && selectedVideoRaw.url) {
+      var videoUrl = biliValidateMediaUrl_(selectedVideoRaw.url);
+      if (videoUrl) {
+        var isMuxed = selectedVideoRaw.vcodec !== 'none' && selectedVideoRaw.acodec && selectedVideoRaw.acodec !== 'none';
+        var audioUrl = null;
+        var selectedAudioClean = null;
+        if (!isMuxed && selectedAudioRaw && selectedAudioRaw.url) {
+          audioUrl = biliValidateMediaUrl_(selectedAudioRaw.url);
+          if (audioUrl) selectedAudioClean = biliToCleanFormat_(selectedAudioRaw);
+        }
+        var selectedVideoClean = biliToCleanFormat_(selectedVideoRaw);
+        var videoIdx = biliFetchFmp4Index_(videoUrl, selectedVideoRaw.segment_base);
+        var audioIdx = audioUrl ? biliFetchFmp4Index_(audioUrl, selectedAudioRaw.segment_base) : null;
+        if (videoIdx && (!audioUrl || audioIdx)) {
+          var vJobId = idInfo.value + '_p' + page + '_' + selectedVideoClean.formatId + '_' + osRandomId_('', 4);
+          var videoM3u8 = biliBuildFmp4MediaPlaylist_('video.mp4', videoIdx);
+          var audioM3u8 = (audioUrl && audioIdx) ? biliBuildFmp4MediaPlaylist_('audio.m4a', audioIdx) : '';
+          var masterM3u8 = biliBuildFmp4MasterPlaylist_(selectedVideoClean, audioM3u8 ? selectedAudioClean : null, 'video.m3u8', 'audio.m3u8');
+          var vJob = {
+            jobId: vJobId, bvid: idInfo.value, page: page, engine: 'pure-hls', extractor: 'fast-dash',
+            status: 'ready', selectedVideo: selectedVideoClean, selectedAudio: audioM3u8 ? selectedAudioClean : null,
+            videoQualities: extraction.videoQualities, audioQualities: extraction.audioQualities,
+            audioOnly: false, allFormats: extraction.cleanFormats, duration: extraction.duration,
+            ytdlpCommand: extraction.ytdlpCommand, segmentsReady: videoIdx.segments.length,
+            videoUrl: videoUrl, videoInitB64: videoIdx.initB64, videoInitEnd: videoIdx.initEnd, videoTotalSize: videoIdx.totalSize,
+            audioUrl: audioUrl || '', audioInitB64: audioIdx ? audioIdx.initB64 : '',
+            audioInitEnd: audioIdx ? audioIdx.initEnd : 0, audioTotalSize: audioIdx ? audioIdx.totalSize : 0,
+            masterM3u8: masterM3u8, videoM3u8: videoM3u8, audioM3u8: audioM3u8
+          };
+          biliSaveJob_(vJob);
+          return jsonRes_(200, biliSerializeJob_(vJob));
+        }
+      }
+    }
+  }
+
+  // Fallback: direct progressive MP4 via playurl (fnval=1)
+  var progInfo = biliFetchProgressiveMp4Url_(idInfo.value, page, requestedCid);
+  if (!progInfo) {
+    return jsonRes_(502, { error: 'この動画はGAS環境で直接ストリーミングできるMP4/fMP4形式を取得できませんでした。' });
+  }
+  var pJobId = idInfo.value + '_p' + page + '_mp4_' + osRandomId_('', 4);
+  var pJob = {
+    jobId: pJobId, bvid: idInfo.value, page: page, engine: 'mp4-fallback', extractor: 'playurl-mp4',
+    status: 'ready', selectedVideo: null, selectedAudio: null,
+    videoQualities: extraction ? extraction.videoQualities : [], audioQualities: [],
+    audioOnly: false, allFormats: extraction ? extraction.cleanFormats : [],
+    duration: extraction ? extraction.duration : 0,
+    ytdlpCommand: extraction ? extraction.ytdlpCommand : '',
+    segmentsReady: 1, progressiveUrl: progInfo.url
+  };
+  biliSaveJob_(pJob);
+  return jsonRes_(200, biliSerializeJob_(pJob));
+}
+
+function biliHandleHlsStatus_(jobId) {
+  var job = biliLoadJob_(jobId);
+  if (!job) return jsonRes_(404, { error: 'HLSジョブが見つかりません（期限切れ）。' });
+  return jsonRes_(200, biliSerializeJob_(job));
+}
+
+function biliHandleHlsDownload_(jobId, query) {
+  var job = biliLoadJob_(jobId);
+  if (!job) return textRes_(404, 'Not found');
+  if (job.engine === 'pure-hls') {
+    var track = String(query.track || 'master');
+    if (track === 'video' && job.videoM3u8) {
+      return textRes_(200, job.videoM3u8, 'application/vnd.apple.mpegurl');
+    }
+    if (track === 'audio' && job.audioM3u8) {
+      return textRes_(200, job.audioM3u8, 'application/vnd.apple.mpegurl');
+    }
+    return textRes_(200, job.masterM3u8 || '', 'application/vnd.apple.mpegurl');
+  }
+  return jsonRes_(302, { redirectUrl: '/api/bili/hls/' + jobId + '/progressive.mp4' });
+}
+
+function biliStreamUpstreamMedia_(targetUrl, contentType, reqHeaders, initInfo) {
+  var safe = biliValidateMediaUrl_(targetUrl);
+  if (!safe) return textRes_(403, 'Disallowed upstream media URL');
+  var rangeHdr = getHeaderCaseInsensitive_(reqHeaders, 'range');
+
+  if (rangeHdr && initInfo && initInfo.initB64 && initInfo.initEnd > 0) {
+    var rm = String(rangeHdr).match(/^bytes=(\d+)-(\d+)$/);
+    if (rm) {
+      var start = parseInt(rm[1], 10);
+      var end = parseInt(rm[2], 10);
+      if (start >= 0 && end >= start && end < initInfo.initEnd) {
+        var initBytes = Utilities.base64Decode(initInfo.initB64);
+        var slice = initBytes.slice(start, end + 1);
+        var total = initInfo.totalSize || initInfo.initEnd;
+        return bytesRes_(206, slice, contentType, {
+          'Accept-Ranges': 'bytes',
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+          'Content-Length': String(slice.length),
+          'Cache-Control': 'private, max-age=300'
+        });
+      }
+    }
+  }
+
+  var hdrs = { 'User-Agent': NICO_UA, 'Referer': 'https://www.bilibili.com/' };
+  if (rangeHdr) hdrs['Range'] = rangeHdr;
+  try {
+    var resp = UrlFetchApp.fetch(safe, { method: 'get', muteHttpExceptions: true, headers: hdrs });
+    var status = resp.getResponseCode();
+    var bytes = resp.getContent();
+    if (bytes.length > BILI_MAX_BYTES_) {
+      return jsonRes_(413, { error: 'セグメントサイズがGASの上限を超えました。' });
+    }
+    var rHdrs = resp.getHeaders() || {};
+    var outHdrs = {
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=300',
+      'Content-Length': String(bytes.length)
+    };
+    var cr = getHeaderCaseInsensitive_(rHdrs, 'content-range');
+    if (cr) outHdrs['Content-Range'] = String(cr);
+    var ct = getHeaderCaseInsensitive_(rHdrs, 'content-type');
+    return bytesRes_(status, bytes, ct ? String(ct) : contentType, outHdrs);
+  } catch (e) {
+    return jsonRes_(502, { error: '上流メディアの取得に失敗しました。' });
+  }
+}
+
+function biliHandleHlsFile_(jobId, file, reqHeaders) {
+  var job = biliLoadJob_(jobId);
+  if (!job) return textRes_(404, 'Stream expired');
+  if (job.engine === 'pure-hls') {
+    if (file === 'playlist.m3u8' || file === 'master.m3u8') {
+      return textRes_(200, job.masterM3u8 || '', 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache, no-store' });
+    }
+    if (file === 'video.m3u8' && job.videoM3u8) {
+      return textRes_(200, job.videoM3u8, 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache, no-store' });
+    }
+    if (file === 'audio.m3u8' && job.audioM3u8) {
+      return textRes_(200, job.audioM3u8, 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache, no-store' });
+    }
+    if (file === 'video.mp4' && job.videoUrl) {
+      return biliStreamUpstreamMedia_(job.videoUrl, 'video/mp4', reqHeaders, {
+        initB64: job.videoInitB64, initEnd: job.videoInitEnd, totalSize: job.videoTotalSize
+      });
+    }
+    if (file === 'audio.m4a' && job.audioUrl) {
+      return biliStreamUpstreamMedia_(job.audioUrl, 'audio/mp4', reqHeaders, {
+        initB64: job.audioInitB64, initEnd: job.audioInitEnd, totalSize: job.audioTotalSize
+      });
+    }
+    return textRes_(404, 'Not found');
+  }
+  if (job.engine === 'mp4-fallback' && file === 'progressive.mp4' && job.progressiveUrl) {
+    return biliStreamUpstreamMedia_(job.progressiveUrl, 'video/mp4', reqHeaders, null);
+  }
+  return textRes_(404, 'Not found');
+}
+
+function biliHandleHlsDownloadMedia_(jobId, query) {
+  var job = biliLoadJob_(jobId);
+  if (!job) return textRes_(404, 'Stream expired');
+  var track = String(query.track || 'audio');
+  var targetUrl = track === 'audio' ? job.audioUrl : (track === 'progressive' ? job.progressiveUrl : job.videoUrl);
+  if (!targetUrl) return textRes_(404, 'Track not available');
+  var ct = track === 'audio' ? 'audio/mp4' : 'video/mp4';
+  return biliStreamUpstreamMedia_(targetUrl, ct, {}, null);
+}
+
+function biliHandleProgressiveDownload_(rawId, query) {
+  var idInfo = biliParseVideoId_(rawId);
+  if (!idInfo) return jsonRes_(400, { error: '無効な動画IDです。' });
+  var page = Math.min(500, Math.max(1, parseInt(String(query.p || '1'), 10) || 1));
+  var cid = parseInt(String(query.cid || '0'), 10) || 0;
+  var info = biliFetchProgressiveMp4Url_(idInfo.value, page, cid);
+  if (!info) return jsonRes_(404, { error: '互換MP4ストリームを取得できませんでした。' });
+  if (info.size > BILI_MAX_BYTES_) {
+    return jsonRes_(413, { error: 'ファイルサイズが大きすぎるためGAS経由で直接保存できません（約8MB上限）。' });
+  }
+  var res = biliStreamUpstreamMedia_(info.url, 'video/mp4', {}, null);
+  if (res && res.headers) {
+    res.headers['Content-Disposition'] = 'attachment; filename="' + idInfo.value + (page > 1 ? '_p' + page : '') + '.mp4"';
+  }
+  return res;
+}
+
+/* ---------- ABEMA Public Live Catalog, Extractor & HLS Proxy ---------- */
+
+var ABEMA_API_BASE_ = 'https://api.p-c3-e.abema-tv.com/v1';
+var ABEMA_EXACT_HOSTS_ = {
+  'abema.tv': true, 'www.abema.tv': true, 'api.p-c3-e.abema-tv.com': true,
+  'image.p-c2-x.abema-tv.com': true, 'license.p-c3-e.abema-tv.com': true,
+  'linear-abematv.akamaized.net': true, 'ds-linear-abematv.akamaized.net': true,
+  'vod-abematv.akamaized.net': true, 'ds-vod-abematv.akamaized.net': true
+};
+var ABEMA_ALLOWED_SUFFIXES_ = ['.abema-tv.com', '.abema.tv', '.abema.io', '.akamaized.net'];
+var ABEMA_CATEGORY_LABELS_ = {
+  all: 'すべて', anime: 'アニメ', news: 'ニュース', drama: 'ドラマ・韓流',
+  variety: 'バラエティ', sports: 'スポーツ・格闘', movie: '映画・音楽', other: 'その他'
+};
+
+function abemaIsValidId_(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
+}
+
+function abemaGetAuthHeaders_() {
+  try {
+    var tok = PropertiesService.getScriptProperties().getProperty('ABEMA_TOKEN');
+    if (tok && String(tok).trim()) {
+      return { 'Authorization': 'bearer ' + String(tok).trim() };
+    }
+  } catch (e) {}
+  return null;
+}
+
+function abemaValidateAllowedUrl_(rawUrl) {
+  try {
+    var parts = parseUrlParts_(String(rawUrl || '').trim());
+    if (!parts || parts.protocol !== 'https:') return null;
+    validatePublicUrl_(rawUrl);
+    var host = parts.host.toLowerCase();
+    if (ABEMA_EXACT_HOSTS_[host]) return String(rawUrl).trim();
+    for (var i = 0; i < ABEMA_ALLOWED_SUFFIXES_.length; i++) {
+      var sfx = ABEMA_ALLOWED_SUFFIXES_[i];
+      if (host.slice(-sfx.length) === sfx) return String(rawUrl).trim();
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function abemaIsAllowedPreviewKeyUrl_(rawUrl) {
+  var ok = abemaValidateAllowedUrl_(rawUrl);
+  if (!ok) return false;
+  var p = parseUrlParts_(ok);
+  return Boolean(p && p.host.toLowerCase() === 'license.p-c3-e.abema-tv.com' && (p.path || '').indexOf('/abematv-hls-preview') === 0);
+}
+
+function abemaValidateStreamProxyUrl_(rawUrl) {
+  var ok = abemaValidateAllowedUrl_(rawUrl);
+  if (!ok) return null;
+  var p = parseUrlParts_(ok);
+  if (!p) return null;
+  var host = p.host.toLowerCase();
+  if (host === 'license.p-c3-e.abema-tv.com') {
+    return (p.path || '').indexOf('/abematv-hls-preview') === 0 ? ok : null;
+  }
+  if (host.slice(-13) === '.abema-tv.com' && host !== 'image.p-c2-x.abema-tv.com') return null;
+  if (host === 'abema.tv' || host === 'www.abema.tv') return null;
+  return ok;
+}
+
+function abemaEncodeRelayToken_(rawUrl) {
+  try {
+    return base64UrlEncode_(Utilities.newBlob(String(rawUrl || ''), 'text/plain').getBytes());
+  } catch (e) { return ''; }
+}
+
+function abemaDecodeRelayToken_(token) {
+  if (!token || !/^[A-Za-z0-9_-]{4,2048}$/.test(token)) return null;
+  try { return base64UrlDecodeStr_(token); } catch (e) { return null; }
+}
+
+function abemaClassifyChannel_(id, name) {
+  var key = (String(id || '') + ' ' + String(name || '')).toLowerCase();
+  if (/anime|isekai|pokemon|doraemon|crayon|conan|gundam|onepiece|naruto|jojo|family-anime|アニメ|声優/.test(key)) return 'anime';
+  if (/news|ニュース|会見|報道/.test(key)) return 'news';
+  if (/drama|asia|k-world|kpop|ドラマ|韓流|華流|k world/.test(key)) return 'drama';
+  if (/sport|fight|sumo|baseball|soccer|shogi|mahjong|keirin|boat|fishing|スポーツ|格闘|大相撲|野球|サッカー|麻雀|将棋|競輪|ボート/.test(key)) return 'sports';
+  if (/movie|cinema|music|hiphop|映画|音楽|hip hop/.test(key)) return 'movie';
+  if (/special|variety|reality|love|バラエティ|恋愛/.test(key)) return 'variety';
+  return 'other';
+}
+
+function abemaBuildThumbUrl_(thumb) {
+  if (!thumb || !thumb.id || !thumb.name) return undefined;
+  if (!/^[A-Za-z0-9_-]+$/.test(thumb.id) || !/^[A-Za-z0-9_-]+$/.test(thumb.name)) return undefined;
+  return 'https://image.p-c2-x.abema-tv.com/image/programs/' + thumb.id + '/' + thumb.name + '.png' + (thumb.version ? ('?version=' + encodeURIComponent(String(thumb.version))) : '');
+}
+
+function abemaSanitizePlayback_(raw) {
+  var out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  var pick = function (v) { return (typeof v === 'string' && v.indexOf('https://') === 0) ? v : undefined; };
+  if (pick(raw.hls)) out.hls = raw.hls;
+  if (pick(raw.hlsPreview)) out.hlsPreview = raw.hlsPreview;
+  if (pick(raw.dash)) out.dash = raw.dash;
+  if (pick(raw.dashIPTV)) out.dashIPTV = raw.dashIPTV;
+  if (raw.yospace && typeof raw.yospace === 'object') {
+    if (pick(raw.yospace.hlsFPS)) out.yospaceHlsFPS = raw.yospace.hlsFPS;
+    if (pick(raw.yospace.hlsPlayReady)) out.yospaceHlsPlayReady = raw.yospace.hlsPlayReady;
+    if (pick(raw.yospace.dash)) out.yospaceDash = raw.yospace.dash;
+  }
+  return out;
+}
+
+function abemaBuildCliCommands_(params) {
+  var safeBase = String(params.outputName || 'abema_stream').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 60);
+  var esc = function (v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; };
+  var ytTarget = params.abemaUrl || params.hlsUrl || '';
+  var stTarget = params.hlsUrl || params.abemaUrl || '';
+  return {
+    ytdlp: ytTarget ? ('yt-dlp -f "bestvideo+bestaudio/best" --no-part ' + esc(ytTarget)) : '# 対象URLが見つかりません',
+    ffmpeg: params.hlsUrl ? ('ffmpeg -headers "Origin: https://abema.tv\\r\\nReferer: https://abema.tv/\\r\\n" -i ' + esc(params.hlsUrl) + ' -c copy -bsf:a aac_adtstoasc ' + esc(safeBase + '.mp4')) : '# 直接HLS URLを取得できた場合に利用できます',
+    streamlink: stTarget ? ('streamlink --http-header "Origin=https://abema.tv" --http-header "Referer=https://abema.tv/" ' + esc(stTarget) + ' best -o ' + esc(safeBase + '.ts')) : '# 対象URLが見つかりません'
+  };
+}
+
+function abemaParseInput_(rawInput) {
+  var raw = String(rawInput || '').trim();
+  if (!raw) return { kind: 'unknown', raw: raw };
+  if (/^https:\/\/[^\s]+\.m3u8(\?[^\s]*)?$/i.test(raw)) return { kind: 'm3u8', raw: raw, url: raw };
+  if (/^https?:\/\//i.test(raw)) {
+    var p = parseUrlParts_(raw);
+    if (p && (p.host === 'abema.tv' || p.host === 'www.abema.tv')) {
+      var segs = String(p.path || '').split('/').filter(Boolean);
+      if (segs[0] === 'now-on-air' && segs[1]) return { kind: 'channel', raw: raw, channelId: segs[1], url: raw };
+      if (segs[0] === 'channels' && segs[1] && segs[2] === 'slots' && segs[3]) return { kind: 'slot', raw: raw, channelId: segs[1], slotId: segs[3], url: raw };
+      if (segs[0] === 'video' && segs[1] === 'episode' && segs[2]) return { kind: 'episode', raw: raw, programId: segs[2], seriesId: segs[2].split('_')[0], url: raw };
+      if (segs[0] === 'video' && segs[1] === 'title' && segs[2]) return { kind: 'series', raw: raw, seriesId: segs[2], url: raw };
+    }
+  }
+  if (/^\d+-\d+_s\d+_p\d+$/i.test(raw)) return { kind: 'episode', raw: raw, programId: raw, seriesId: raw.split('_')[0], url: 'https://abema.tv/video/episode/' + raw };
+  if (/^\d+-\d+$/.test(raw)) return { kind: 'series', raw: raw, seriesId: raw, url: 'https://abema.tv/video/title/' + raw };
+  if (/^[A-Za-z0-9]{12,18}$/.test(raw)) return { kind: 'slot', raw: raw, slotId: raw };
+  if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(raw)) return { kind: 'channel', raw: raw, channelId: raw, url: 'https://abema.tv/now-on-air/' + raw };
+  return { kind: 'unknown', raw: raw };
+}
+
+function abemaParseM3u8Attrs_(str) {
+  var attrs = {};
+  var re = /([A-Z0-9-]+)=("([^"]*)"|[^,]*)/g;
+  var m;
+  while ((m = re.exec(str)) !== null) {
+    attrs[m[1]] = m[3] !== undefined ? m[3] : m[2];
+  }
+  return attrs;
+}
+
+function abemaParseM3u8Playlist_(content, baseUrl) {
+  var lines = String(content || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l.length > 0; });
+  if (!lines.length || lines[0].indexOf('#EXTM3U') !== 0) {
+    return { type: 'invalid', baseUrl: baseUrl, isEndList: false, totalDurationSec: 0, segmentCount: 0, variants: [], audioTracks: [], keys: [], sampleSegments: [], rawLines: lines.length, hasDrmOrEncryption: false };
+  }
+  var version, targetDuration, playlistType, isEndList = false, totalDurationSec = 0, segmentCount = 0;
+  var variants = [], audioTracks = [], keys = [], sampleSegments = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (line.indexOf('#EXT-X-VERSION:') === 0) {
+      var vn = Number(line.slice(15)); if (isFinite(vn)) version = vn;
+    } else if (line.indexOf('#EXT-X-TARGETDURATION:') === 0) {
+      var tn = Number(line.slice(22)); if (isFinite(tn)) targetDuration = tn;
+    } else if (line.indexOf('#EXT-X-PLAYLIST-TYPE:') === 0) {
+      playlistType = line.slice(21).trim();
+    } else if (line === '#EXT-X-ENDLIST') {
+      isEndList = true;
+    } else if (line.indexOf('#EXT-X-KEY:') === 0) {
+      var ka = abemaParseM3u8Attrs_(line.slice(11));
+      keys.push({ method: ka.METHOD || 'UNKNOWN', uri: ka.URI ? resolveUrl_(baseUrl, ka.URI) : undefined, keyFormat: ka.KEYFORMAT, iv: ka.IV });
+    } else if (line.indexOf('#EXT-X-MEDIA:') === 0) {
+      var ma = abemaParseM3u8Attrs_(line.slice(13));
+      if (ma.TYPE === 'AUDIO') {
+        audioTracks.push({ groupId: ma['GROUP-ID'] || '', name: ma.NAME || 'Audio', language: ma.LANGUAGE, isDefault: ma.DEFAULT === 'YES', autoSelect: ma.AUTOSELECT === 'YES', uri: ma.URI ? resolveUrl_(baseUrl, ma.URI) : undefined });
+      }
+    } else if (line.indexOf('#EXT-X-STREAM-INF:') === 0) {
+      var sa = abemaParseM3u8Attrs_(line.slice(18));
+      var nxt = lines[i + 1];
+      if (nxt && nxt.charAt(0) !== '#') {
+        var width, height;
+        if (sa.RESOLUTION && /^\d+x\d+$/i.test(sa.RESOLUTION)) {
+          var wh = sa.RESOLUTION.split('x');
+          width = Number(wh[0]); height = Number(wh[1]);
+        }
+        variants.push({
+          url: resolveUrl_(baseUrl, nxt), bandwidth: Number(sa.BANDWIDTH) || 0,
+          averageBandwidth: sa['AVERAGE-BANDWIDTH'] ? Number(sa['AVERAGE-BANDWIDTH']) : undefined,
+          resolution: sa.RESOLUTION, width: width, height: height,
+          frameRate: sa['FRAME-RATE'] ? Number(sa['FRAME-RATE']) : undefined,
+          codecs: sa.CODECS, audioGroup: sa.AUDIO, subtitlesGroup: sa.SUBTITLES, name: sa.NAME
+        });
+        i++;
+      }
+    } else if (line.indexOf('#EXTINF:') === 0) {
+      var ri = line.slice(8);
+      var ci = ri.indexOf(',');
+      var dur = Number(ci >= 0 ? ri.slice(0, ci) : ri) || 0;
+      var segTitle = ci >= 0 ? ri.slice(ci + 1).trim() : '';
+      var ns = lines[i + 1];
+      if (ns && ns.charAt(0) !== '#') {
+        segmentCount++;
+        totalDurationSec += dur;
+        if (sampleSegments.length < 15) sampleSegments.push({ uri: resolveUrl_(baseUrl, ns), duration: dur, title: segTitle || undefined });
+        i++;
+      }
+    }
+  }
+  variants.sort(function (a, b) { return (b.height || 0) - (a.height || 0) || b.bandwidth - a.bandwidth; });
+  var hasDrm = keys.some(function (k) { return String(k.method || '').toUpperCase() !== 'NONE'; });
+  return {
+    type: variants.length > 0 ? 'master' : 'media', baseUrl: baseUrl, version: version,
+    targetDuration: targetDuration, playlistType: playlistType, isEndList: isEndList,
+    totalDurationSec: totalDurationSec, segmentCount: segmentCount, variants: variants,
+    audioTracks: audioTracks, keys: keys, sampleSegments: sampleSegments,
+    rawLines: lines.length, hasDrmOrEncryption: hasDrm
+  };
+}
+
+function abemaRewriteM3u8ForProxy_(body, baseUrl, useOpaqueTokens) {
+  var toProxy = function (abs) {
+    return useOpaqueTokens ? ('/api/abema/s/' + abemaEncodeRelayToken_(abs)) : ('/api/abema/stream/proxy?url=' + encodeURIComponent(abs));
+  };
+  return String(body || '').split(/\r?\n/).map(function (line) {
+    var trimmed = line.trim();
+    if (!trimmed) return line;
+    if (trimmed.charAt(0) === '#') {
+      if (trimmed.indexOf('#EXT-X-KEY:') === 0) {
+        return line.replace(/URI="([^"]+)"/g, function (full, uri) {
+          if (uri.indexOf('abematv-license://') === 0) return full;
+          var abs = resolveUrl_(baseUrl, uri);
+          if (!abemaIsAllowedPreviewKeyUrl_(abs)) return full;
+          return 'URI="' + toProxy(abs) + '"';
+        });
+      }
+      return line.replace(/URI="([^"]+)"/g, function (full, uri) {
+        if (uri.indexOf('abematv-license://') === 0) return full;
+        var abs = resolveUrl_(baseUrl, uri);
+        if (!abemaValidateStreamProxyUrl_(abs)) return full;
+        return 'URI="' + toProxy(abs) + '"';
+      });
+    }
+    if (trimmed.indexOf('abematv-license://') === 0) return line;
+    var absSeg = resolveUrl_(baseUrl, trimmed);
+    if (!abemaValidateStreamProxyUrl_(absSeg)) return line;
+    return toProxy(absSeg);
+  }).join('\n');
+}
+
+function abemaMapSlot_(rs, chMap) {
+  if (!rs || !rs.id || !rs.channelId) return null;
+  var cInfo = chMap[rs.channelId];
+  var thumbs = (rs.thumbnails && rs.thumbnails.default) || {};
+  var credit = rs.credit || {};
+  var stats = rs.stats || {};
+  var flags = rs.flags || {};
+  var rp = rs.broadcastRegionPolicies || {};
+  var dp = rs.displayProgram || {};
+  var series = dp.series || {};
+  var season = dp.season || {};
+  var twitter = (rs.shares && rs.shares.twitter) || {};
+  var others = (rs.shares && rs.shares.others) || {};
+  var cleanList = function (arr) {
+    return Array.isArray(arr) ? arr.filter(function (v) { return typeof v === 'string' && v.trim() && v.trim() !== '-'; }).map(osDecodeHtmlEntities_) : [];
+  };
+  return {
+    id: rs.id,
+    title: osDecodeHtmlEntities_(rs.title || (cInfo && cInfo.name) || rs.id),
+    channelId: rs.channelId,
+    channelName: (cInfo && cInfo.name) || rs.channelId,
+    category: (cInfo && cInfo.category) || abemaClassifyChannel_(rs.channelId, rs.title || ''),
+    startAt: Number(rs.startAt || 0), endAt: Number(rs.endAt || 0),
+    timeshiftEndAt: rs.timeshiftEndAt ? Number(rs.timeshiftEndAt) : undefined,
+    timeshiftFreeEndAt: rs.timeshiftFreeEndAt ? Number(rs.timeshiftFreeEndAt) : undefined,
+    highlight: rs.highlight ? osDecodeHtmlEntities_(rs.highlight) : undefined,
+    content: rs.content ? osDecodeHtmlEntities_(rs.content) : undefined,
+    thumbnailUrl: abemaBuildThumbUrl_(thumbs),
+    casts: cleanList(credit.casts), crews: cleanList(credit.crews), copyrights: cleanList(credit.copyrights),
+    viewCount: Number(stats.view || 0), commentCount: Number(stats.comment || 0),
+    hashtag: typeof twitter.hashtag === 'string' ? twitter.hashtag : undefined,
+    shareUrl: (typeof others.copy === 'string' && others.copy.indexOf('https://') === 0) ? others.copy : undefined,
+    programId: typeof dp.id === 'string' ? dp.id : undefined,
+    seriesId: typeof series.id === 'string' ? series.id : undefined,
+    seasonId: typeof season.id === 'string' ? season.id : undefined,
+    chasePlay: Boolean(flags.chasePlay),
+    regionPolicyLinear: typeof rp.linear === 'number' ? rp.linear : ((cInfo && cInfo.broadcastRegionPolicy) || 1),
+    regionPolicyTimeshift: typeof rp.timeshift === 'number' ? rp.timeshift : ((cInfo && cInfo.broadcastRegionPolicy) || 1),
+    abemaUrl: 'https://abema.tv/channels/' + encodeURIComponent(rs.channelId) + '/slots/' + encodeURIComponent(rs.id),
+    playback: (cInfo && cInfo.playback) || {}
+  };
+}
+
+function abemaFetchCatalog_(force) {
+  var cacheKey = 'abema_catalog_v2';
+  if (!force) {
+    try {
+      var cached = cacheGetChunked_(cacheKey);
+      if (cached) return JSON.parse(cached);
+    } catch (e) {}
+  }
+  var hdrs = { 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)', 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/' };
+  var chRes = UrlFetchApp.fetch(ABEMA_API_BASE_ + '/channels', { muteHttpExceptions: true, headers: hdrs });
+  var slRes = UrlFetchApp.fetch(ABEMA_API_BASE_ + '/broadcast/slots?limit=100', { muteHttpExceptions: true, headers: hdrs });
+  if (chRes.getResponseCode() !== 200 || slRes.getResponseCode() !== 200) {
+    throw new Error('ABEMAデータの取得に失敗しました。');
+  }
+  var chJ = JSON.parse(chRes.getContentText() || '{}');
+  var slJ = JSON.parse(slRes.getContentText() || '{}');
+  var chMap = {};
+  var channels = [];
+  var rawCh = Array.isArray(chJ.channels) ? chJ.channels : [];
+  for (var ci = 0; ci < rawCh.length; ci++) {
+    var rc = rawCh[ci];
+    if (!rc || !rc.id || !rc.name || !abemaIsValidId_(rc.id)) continue;
+    var chObj = {
+      id: rc.id, name: osDecodeHtmlEntities_(rc.name),
+      category: abemaClassifyChannel_(rc.id, rc.name),
+      broadcastRegionPolicy: typeof rc.broadcastRegionPolicy === 'number' ? rc.broadcastRegionPolicy : 1,
+      playback: abemaSanitizePlayback_(rc.playback),
+      isLive: Boolean(rc.status && rc.status.isLive),
+      abemaUrl: 'https://abema.tv/now-on-air/' + encodeURIComponent(rc.id)
+    };
+    channels.push(chObj);
+    chMap[rc.id] = chObj;
+  }
+  var slots = [];
+  var rawSl = Array.isArray(slJ.slots) ? slJ.slots : [];
+  for (var si = 0; si < rawSl.length; si++) {
+    var sObj = abemaMapSlot_(rawSl[si], chMap);
+    if (sObj) slots.push(sObj);
+  }
+  var data = {
+    updatedAt: new Date().toISOString(),
+    interval: typeof slJ.interval === 'number' ? slJ.interval : 60,
+    channels: channels, slots: slots,
+    hasVodToken: Boolean(abemaGetAuthHeaders_())
+  };
+  try {
+    var s = JSON.stringify(data);
+    if (s.length < 250000) cachePutChunked_(cacheKey, s, 45);
+  } catch (e) {}
+  return data;
+}
+
+function abemaBuildVodPreviewUrl_(programId) {
+  return 'https://vod-abematv.akamaized.net/preview/program/' + encodeURIComponent(programId) + '/playlist.m3u8';
+}
+
+function abemaCheckVodPreview_(programId) {
+  if (!abemaIsValidId_(programId)) return false;
+  var cache = CacheService.getScriptCache();
+  var ck = 'abema_vp_' + programId;
+  var hit = cache.get(ck);
+  if (hit === '1') return true;
+  if (hit === '0') return false;
+  var ok = false;
+  try {
+    var r = UrlFetchApp.fetch(abemaBuildVodPreviewUrl_(programId), {
+      method: 'get', muteHttpExceptions: true,
+      headers: { 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/', 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)' }
+    });
+    ok = r.getResponseCode() >= 200 && r.getResponseCode() < 300;
+  } catch (e) { ok = false; }
+  cache.put(ck, ok ? '1' : '0', 300);
+  return ok;
+}
+
+function abemaProbeVodDuration_(programId) {
+  try {
+    var subUrl = 'https://vod-abematv.akamaized.net/preview/program/' + encodeURIComponent(programId) + '/240/playlist.m3u8?aver=2';
+    var r = UrlFetchApp.fetch(subUrl, {
+      method: 'get', muteHttpExceptions: true,
+      headers: { 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/', 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)' }
+    });
+    if (r.getResponseCode() !== 200) return undefined;
+    var text = r.getContentText('UTF-8') || '';
+    var re = /#EXTINF:([0-9.]+)/g;
+    var m, total = 0;
+    while ((m = re.exec(text)) !== null) {
+      var n = Number(m[1]);
+      if (isFinite(n) && n > 0) total += n;
+    }
+    return total > 0 ? Math.round(total) : undefined;
+  } catch (e) { return undefined; }
+}
+
+function abemaHandleStreamProxy_(rawUrl, method, reqHeaders, useOpaqueTokens) {
+  var validated = abemaValidateStreamProxyUrl_(rawUrl);
+  if (!validated) {
+    return jsonRes_(400, { ok: false, message: '許可されていない、または無効なストリームURLです。' });
+  }
+  var hdrs = {
+    'Origin': 'https://abema.tv',
+    'Referer': 'https://abema.tv/',
+    'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)'
+  };
+  var rangeHdr = getHeaderCaseInsensitive_(reqHeaders, 'range');
+  if (rangeHdr) hdrs['Range'] = rangeHdr;
+
+  var currentUrl = validated;
+  var resp = null;
+  for (var hop = 0; hop <= 3; hop++) {
+    resp = UrlFetchApp.fetch(currentUrl, {
+      method: String(method || '').toUpperCase() === 'HEAD' ? 'head' : 'get',
+      followRedirects: false, muteHttpExceptions: true, headers: hdrs
+    });
+    var code = resp.getResponseCode();
+    if (code >= 300 && code < 400) {
+      var rh = resp.getHeaders() || {};
+      var loc = getHeaderCaseInsensitive_(rh, 'location');
+      if (!loc) break;
+      var nextUrl = resolveUrl_(currentUrl, String(loc));
+      if (!abemaValidateStreamProxyUrl_(nextUrl)) {
+        return jsonRes_(403, { ok: false, message: 'リダイレクト先が許可されていません。' });
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    break;
+  }
+  if (!resp) return jsonRes_(502, { ok: false, message: '上流サーバーから応答がありませんでした。' });
+  var status = resp.getResponseCode();
+  var respHdrs = resp.getHeaders() || {};
+  var ct = String(getHeaderCaseInsensitive_(respHdrs, 'content-type') || '');
+  var isM3u8 = currentUrl.toLowerCase().indexOf('.m3u8') !== -1 || ct.toLowerCase().indexOf('mpegurl') !== -1;
+  var isKey = abemaIsAllowedPreviewKeyUrl_(currentUrl);
+
+  if (isM3u8 && status >= 200 && status < 300 && String(method || '').toUpperCase() !== 'HEAD') {
+    var bodyText = resp.getContentText('UTF-8') || '';
+    var rewritten = abemaRewriteM3u8ForProxy_(bodyText, currentUrl, useOpaqueTokens);
+    return textRes_(status, rewritten, 'application/vnd.apple.mpegurl; charset=utf-8', { 'Cache-Control': 'no-store' });
+  }
+  var bytes = String(method || '').toUpperCase() === 'HEAD' ? [] : resp.getContent();
+  if (bytes.length > BILI_MAX_BYTES_) {
+    return jsonRes_(413, { ok: false, message: 'ストリームチャンクがGASの上限を超えました。' });
+  }
+  var outHdrs = { 'Cache-Control': isKey ? 'private, max-age=30' : 'public, max-age=30' };
+  var cr = getHeaderCaseInsensitive_(respHdrs, 'content-range');
+  if (cr) outHdrs['Content-Range'] = String(cr);
+  var ar = getHeaderCaseInsensitive_(respHdrs, 'accept-ranges');
+  if (ar) outHdrs['Accept-Ranges'] = String(ar);
+  outHdrs['Content-Length'] = String(bytes.length);
+  return bytesRes_(status, bytes, isKey ? 'application/octet-stream' : (ct || 'application/octet-stream'), outHdrs);
+}
+
+function handleAbemaApi_(pathname, method, query, reqHeaders, body) {
+  if (pathname === '/api/abema/proxy/health') {
+    return jsonRes_(200, { ok: true, mode: 'gas', service: 'abema-gas-proxy', externalServerUsed: false });
+  }
+  if (pathname === '/api/abema/thumb') {
+    return handleThumb_(String(query.url || ''), false);
+  }
+  var mAbemaT = pathname.match(/^\/api\/abema\/t\/([^\/]+)$/);
+  if (mAbemaT) {
+    var decT = abemaDecodeRelayToken_(mAbemaT[1]);
+    if (!decT || !abemaValidateAllowedUrl_(decT)) return jsonRes_(400, { ok: false, message: '無効なトークンです。' });
+    return handleThumb_(decT, false);
+  }
+  if (pathname === '/api/abema/stream/proxy') {
+    return abemaHandleStreamProxy_(String(query.url || ''), method, reqHeaders, false);
+  }
+  var mAbemaS = pathname.match(/^\/api\/abema\/s\/([^\/]+)$/);
+  if (mAbemaS) {
+    var decS = abemaDecodeRelayToken_(mAbemaS[1]);
+    if (!decS) return jsonRes_(400, { ok: false, message: '無効なトークンです。' });
+    return abemaHandleStreamProxy_(decS, method, reqHeaders, true);
+  }
+  var mAbemaVod = pathname.match(/^\/api\/abema\/vod\/check\/([^\/]+)$/);
+  if (mAbemaVod) {
+    var pid = decodeURIComponent(mAbemaVod[1]);
+    if (!abemaIsValidId_(pid)) return jsonRes_(400, { ok: false, playable: false, message: '無効な番組IDです。' });
+    var playable = abemaCheckVodPreview_(pid);
+    if (!playable) {
+      return jsonRes_(200, {
+        ok: true, playable: false, programId: pid,
+        abemaUrl: 'https://abema.tv/video/episode/' + encodeURIComponent(pid),
+        message: 'このエピソードは公開VOD（Preview）として再生できません（プレミアム限定または非対応）。'
+      });
+    }
+    return jsonRes_(200, {
+      ok: true, playable: true, programId: pid,
+      vodPreviewUrl: abemaBuildVodPreviewUrl_(pid),
+      abemaUrl: 'https://abema.tv/video/episode/' + encodeURIComponent(pid),
+      durationSec: abemaProbeVodDuration_(pid)
+    });
+  }
+  if (pathname === '/api/abema/catalog') {
+    try {
+      return jsonRes_(200, abemaFetchCatalog_(query.refresh === '1'));
+    } catch (e) {
+      return jsonRes_(502, { ok: false, message: (e && e.message) || 'ABEMAデータの取得に失敗しました。' });
+    }
+  }
+  var mAbemaSlot = pathname.match(/^\/api\/abema\/slot\/([^\/]+)$/);
+  if (mAbemaSlot) {
+    var sid = decodeURIComponent(mAbemaSlot[1]);
+    if (!abemaIsValidId_(sid)) return jsonRes_(400, { ok: false, message: '無効な放送枠IDです。' });
+    try {
+      var catS = abemaFetchCatalog_(false);
+      var cmS = {};
+      for (var ciS = 0; ciS < catS.channels.length; ciS++) cmS[catS.channels[ciS].id] = catS.channels[ciS];
+      var sRes = UrlFetchApp.fetch(ABEMA_API_BASE_ + '/broadcast/slots/' + encodeURIComponent(sid), {
+        muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)', 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/' }
+      });
+      if (sRes.getResponseCode() !== 200) return jsonRes_(sRes.getResponseCode() === 404 ? 404 : 502, { ok: false, message: '放送枠情報の取得に失敗しました。' });
+      var sp = JSON.parse(sRes.getContentText() || '{}');
+      var mapped = sp.slot ? abemaMapSlot_(sp.slot, cmS) : null;
+      if (!mapped) return jsonRes_(404, { ok: false, message: '該当する放送枠が見つかりません。' });
+      return jsonRes_(200, { ok: true, slot: mapped });
+    } catch (e) {
+      return jsonRes_(502, { ok: false, message: '放送枠の取得に失敗しました。' });
+    }
+  }
+  if (pathname === '/api/abema/extract' && String(method || '').toUpperCase() === 'POST') {
+    var eBody = parseJsonBody_(body);
+    var rawInput = String(eBody.input || '').trim();
+    if (!rawInput || rawInput.length > 1024) return jsonRes_(400, { ok: false, message: 'ABEMAのURL、番組ID、またはチャンネルIDを入力してください。' });
+    var parsed = abemaParseInput_(rawInput);
+    if (parsed.kind === 'unknown') return jsonRes_(400, { ok: false, message: '入力形式を認識できませんでした。' });
+    var nowIso = new Date().toISOString();
+    if (parsed.kind === 'm3u8' && parsed.url) {
+      if (!abemaValidateAllowedUrl_(parsed.url)) return jsonRes_(400, { ok: false, message: 'ABEMA関連ドメインのHTTPS URLのみ対応しています。' });
+      return jsonRes_(200, {
+        ok: true, item: {
+          id: 'm3u8_' + Date.now(), kind: 'm3u8', title: '直接指定M3U8ストリーム',
+          subtitle: (parseUrlParts_(parsed.url) || {}).path || '', abemaUrl: parsed.url,
+          playback: { hls: parsed.url },
+          commands: abemaBuildCliCommands_({ abemaUrl: parsed.url, hlsUrl: parsed.url, outputName: 'abema_hls_stream' }),
+          extractedAt: nowIso
+        }
+      });
+    }
+    try {
+      var cat = abemaFetchCatalog_(false);
+      var chMap = {};
+      for (var cmi = 0; cmi < cat.channels.length; cmi++) chMap[cat.channels[cmi].id] = cat.channels[cmi];
+      if (parsed.kind === 'channel' && parsed.channelId && abemaIsValidId_(parsed.channelId)) {
+        var ch = chMap[parsed.channelId];
+        if (!ch) return jsonRes_(404, { ok: false, message: 'チャンネル「' + parsed.channelId + '」が見つかりません。' });
+        var curSlot = null;
+        for (var csi = 0; csi < cat.slots.length; csi++) if (cat.slots[csi].channelId === ch.id) { curSlot = cat.slots[csi]; break; }
+        var chUrl = (curSlot && curSlot.abemaUrl) || ch.abemaUrl;
+        return jsonRes_(200, {
+          ok: true, item: {
+            id: curSlot ? ('slot_' + curSlot.id) : ('ch_' + ch.id), kind: 'channel',
+            title: (curSlot && curSlot.title) || ch.name, subtitle: curSlot ? (ch.name + '（放送中）') : ch.id,
+            channelId: ch.id, channelName: ch.name, slotId: curSlot && curSlot.id,
+            programId: curSlot && curSlot.programId, seriesId: curSlot && curSlot.seriesId,
+            abemaUrl: chUrl, thumbnailUrl: curSlot && curSlot.thumbnailUrl,
+            startAt: curSlot && curSlot.startAt, endAt: curSlot && curSlot.endAt,
+            regionPolicy: ch.broadcastRegionPolicy, highlight: curSlot && curSlot.highlight,
+            content: curSlot && curSlot.content, casts: curSlot && curSlot.casts,
+            crews: curSlot && curSlot.crews, copyrights: curSlot && curSlot.copyrights,
+            viewCount: curSlot && curSlot.viewCount, commentCount: curSlot && curSlot.commentCount,
+            playback: ch.playback,
+            commands: abemaBuildCliCommands_({ abemaUrl: chUrl, hlsUrl: ch.playback.hls, outputName: ch.id + '_' + ((curSlot && curSlot.id) || 'live') }),
+            extractedAt: nowIso
+          }
+        });
+      }
+      if (parsed.kind === 'slot' && parsed.slotId && abemaIsValidId_(parsed.slotId)) {
+        var foundSlot = null;
+        for (var fsi = 0; fsi < cat.slots.length; fsi++) if (cat.slots[fsi].id === parsed.slotId) { foundSlot = cat.slots[fsi]; break; }
+        if (!foundSlot) {
+          var sr = UrlFetchApp.fetch(ABEMA_API_BASE_ + '/broadcast/slots/' + encodeURIComponent(parsed.slotId), {
+            muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)', 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/' }
+          });
+          if (sr.getResponseCode() === 200) {
+            var sj = JSON.parse(sr.getContentText() || '{}');
+            if (sj.slot) foundSlot = abemaMapSlot_(sj.slot, chMap);
+          }
+        }
+        if (!foundSlot) return jsonRes_(404, { ok: false, message: '放送枠「' + parsed.slotId + '」の情報を取得できませんでした。' });
+        return jsonRes_(200, {
+          ok: true, item: {
+            id: 'slot_' + foundSlot.id, kind: 'slot', title: foundSlot.title, subtitle: foundSlot.channelName,
+            channelId: foundSlot.channelId, channelName: foundSlot.channelName, slotId: foundSlot.id,
+            programId: foundSlot.programId, seriesId: foundSlot.seriesId, abemaUrl: foundSlot.abemaUrl,
+            thumbnailUrl: foundSlot.thumbnailUrl, startAt: foundSlot.startAt, endAt: foundSlot.endAt,
+            regionPolicy: foundSlot.regionPolicyLinear, highlight: foundSlot.highlight, content: foundSlot.content,
+            casts: foundSlot.casts, crews: foundSlot.crews, copyrights: foundSlot.copyrights,
+            viewCount: foundSlot.viewCount, commentCount: foundSlot.commentCount,
+            playback: foundSlot.playback,
+            commands: abemaBuildCliCommands_({ abemaUrl: foundSlot.abemaUrl, hlsUrl: foundSlot.playback.hls, outputName: foundSlot.channelId + '_' + foundSlot.id }),
+            extractedAt: nowIso
+          }
+        });
+      }
+      if (parsed.kind === 'episode' && parsed.programId && abemaIsValidId_(parsed.programId)) {
+        var authH = abemaGetAuthHeaders_();
+        var liveM = null;
+        for (var lmi = 0; lmi < cat.slots.length; lmi++) {
+          if (cat.slots[lmi].programId === parsed.programId || (parsed.seriesId && cat.slots[lmi].seriesId === parsed.seriesId)) { liveM = cat.slots[lmi]; break; }
+        }
+        var vpOk = abemaCheckVodPreview_(parsed.programId);
+        var vpUrl = vpOk ? abemaBuildVodPreviewUrl_(parsed.programId) : undefined;
+        var epUrl = 'https://abema.tv/video/episode/' + encodeURIComponent(parsed.programId);
+        var pbMerged = {};
+        if (liveM && liveM.playback) { for (var pk in liveM.playback) pbMerged[pk] = liveM.playback[pk]; }
+        if (vpUrl) { pbMerged.vodPreview = vpUrl; if (!pbMerged.hls) pbMerged.hls = vpUrl; }
+        return jsonRes_(200, {
+          ok: true, item: {
+            id: 'ep_' + parsed.programId, kind: 'episode',
+            title: (liveM && liveM.title) || ('エピソード ' + parsed.programId),
+            subtitle: vpOk ? 'VOD（全編）再生可' : (liveM ? (liveM.channelName + ' で現在放送中') : 'VODエピソードURL'),
+            channelId: liveM && liveM.channelId, channelName: liveM && liveM.channelName,
+            slotId: liveM && liveM.id, programId: parsed.programId, seriesId: parsed.seriesId,
+            abemaUrl: epUrl, thumbnailUrl: liveM && liveM.thumbnailUrl,
+            playback: pbMerged,
+            commands: abemaBuildCliCommands_({ abemaUrl: epUrl, hlsUrl: pbMerged.hls, outputName: parsed.programId }),
+            requiresTokenForVod: !authH && !vpOk,
+            note: vpOk ? '公開VOD（Preview HLS）が再生可能です。' : 'このエピソードは公開VOD（Preview）として再生できませんでした。',
+            extractedAt: nowIso
+          }
+        });
+      }
+      if (parsed.kind === 'series' && parsed.seriesId && abemaIsValidId_(parsed.seriesId)) {
+        var serM = null;
+        for (var smi = 0; smi < cat.slots.length; smi++) if (cat.slots[smi].seriesId === parsed.seriesId) { serM = cat.slots[smi]; break; }
+        var serUrl = 'https://abema.tv/video/title/' + encodeURIComponent(parsed.seriesId);
+        return jsonRes_(200, {
+          ok: true, item: {
+            id: 'series_' + parsed.seriesId, kind: 'series',
+            title: (serM && serM.title) || ('シリーズ ' + parsed.seriesId),
+            subtitle: serM ? (serM.channelName + ' で現在放送中') : ('シリーズID: ' + parsed.seriesId),
+            seriesId: parsed.seriesId, abemaUrl: serUrl, thumbnailUrl: serM && serM.thumbnailUrl,
+            playback: (serM && serM.playback) || {},
+            commands: abemaBuildCliCommands_({ abemaUrl: serUrl, hlsUrl: serM && serM.playback && serM.playback.hls, outputName: parsed.seriesId }),
+            requiresTokenForVod: !abemaGetAuthHeaders_(),
+            extractedAt: nowIso
+          }
+        });
+      }
+      return jsonRes_(400, { ok: false, message: '入力IDの形式が無効です。' });
+    } catch (e) {
+      return jsonRes_(502, { ok: false, message: (e && e.message) || 'ストリーム抽出中にエラーが発生しました。' });
+    }
+  }
+  if (pathname === '/api/abema/hls-inspect' && String(method || '').toUpperCase() === 'POST') {
+    var iBody = parseJsonBody_(body);
+    var rawU = String(iBody.url || '').trim();
+    var validU = abemaValidateAllowedUrl_(rawU);
+    if (!validU) {
+      return jsonRes_(400, { ok: false, url: rawU, httpStatus: 400, geoBlocked: false, message: '許可されていないURLです。ABEMA配信ドメインのHTTPS URLを指定してください。' });
+    }
+    try {
+      var ir = UrlFetchApp.fetch(validU, {
+        muteHttpExceptions: true,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)', 'Origin': 'https://abema.tv', 'Referer': 'https://abema.tv/' }
+      });
+      var ic = ir.getResponseCode();
+      var it = ir.getContentText('UTF-8') || '';
+      var ict = String(getHeaderCaseInsensitive_(ir.getHeaders() || {}, 'content-type') || '');
+      if (ic === 403) {
+        return jsonRes_(200, { ok: false, url: validU, httpStatus: 403, contentType: ict, geoBlocked: true, message: 'サーバーからのアクセスが拒否されました（HTTP 403）。日本国内ネットワークからの直接再生またはM3U8テキスト貼り付けをお試しください。', rawSnippet: it.slice(0, 320) });
+      }
+      if (ic < 200 || ic >= 300) {
+        return jsonRes_(200, { ok: false, url: validU, httpStatus: ic, contentType: ict, geoBlocked: false, message: 'M3U8の取得に失敗しました（HTTP ' + ic + '）。' });
+      }
+      var analysis = abemaParseM3u8Playlist_(it, validU);
+      if (analysis.type === 'invalid') {
+        return jsonRes_(200, { ok: false, url: validU, httpStatus: ic, contentType: ict, geoBlocked: false, message: '有効なM3U8プレイリスト（#EXTM3U）ではありませんでした。', rawSnippet: it.slice(0, 320) });
+      }
+      return jsonRes_(200, {
+        ok: true, url: validU, httpStatus: ic, contentType: ict, geoBlocked: false,
+        message: analysis.type === 'master' ? ('マスタープレイリストを解析しました（' + analysis.variants.length + '画質バリエーション）。') : ('メディアプレイリストを解析しました（' + analysis.segmentCount + 'セグメント）。'),
+        analysis: analysis, rawSnippet: it.slice(0, 600)
+      });
+    } catch (e) {
+      return jsonRes_(502, { ok: false, url: validU, httpStatus: 0, geoBlocked: false, message: (e && e.message) || '通信エラーが発生しました。' });
+    }
+  }
+  if (pathname === '/api/abema/vod-search') {
+    var vAuth = abemaGetAuthHeaders_();
+    if (!vAuth) {
+      return jsonRes_(200, {
+        ok: false, configured: false,
+        message: 'ABEMA VOD検索APIを利用するには、GASのスクリプトプロパティに ABEMA_TOKEN を設定してください。現在はライブ放送カタログの閲覧・再生が利用できます。',
+        items: []
+      });
+    }
+    var vq = String(query.q || '').trim();
+    if (!vq || vq.length > 120) return jsonRes_(400, { ok: false, configured: true, message: '検索キーワードを入力してください。', items: [] });
+    try {
+      var vr = UrlFetchApp.fetch(ABEMA_API_BASE_ + '/search?query=' + encodeURIComponent(vq) + '&limit=24', {
+        muteHttpExceptions: true, headers: { 'Authorization': vAuth.Authorization, 'User-Agent': 'Mozilla/5.0 (compatible; AbemaStream/1.0)' }
+      });
+      if (vr.getResponseCode() !== 200) return jsonRes_(vr.getResponseCode() === 401 ? 401 : 502, { ok: false, configured: true, message: 'VOD検索APIがエラーを返しました。', items: [] });
+      var vj = JSON.parse(vr.getContentText() || '{}');
+      var rProgs = Array.isArray(vj.programs) ? vj.programs : [];
+      var vItems = [];
+      for (var vpi = 0; vpi < rProgs.length; vpi++) {
+        var rp = rProgs[vpi];
+        if (!rp || !rp.id || !abemaIsValidId_(rp.id)) continue;
+        var ep2 = rp.episode || {}, ser2 = rp.series || {}, lbl2 = rp.label || {};
+        var pb2 = abemaSanitizePlayback_(rp.playback);
+        vItems.push({
+          id: rp.id, seriesId: ser2.id, title: osDecodeHtmlEntities_(ep2.title || rp.title || rp.id),
+          seriesTitle: ser2.title ? osDecodeHtmlEntities_(ser2.title) : undefined,
+          description: ep2.content ? osDecodeHtmlEntities_(ep2.content) : undefined,
+          isFree: lbl2.free === true, abemaUrl: 'https://abema.tv/video/episode/' + encodeURIComponent(rp.id), hlsUrl: pb2.hls
+        });
+      }
+      return jsonRes_(200, { ok: true, configured: true, items: vItems });
+    } catch (e) {
+      return jsonRes_(502, { ok: false, configured: true, message: 'VOD検索中にエラーが発生しました。', items: [] });
+    }
+  }
+  if (pathname === '/api/abema/export/m3u') {
+    try {
+      var mCat = abemaFetchCatalog_(false);
+      var fCat = String(query.category || 'all');
+      var fReg = String(query.region || 'all');
+      var fQ = String(query.q || '').trim().toLowerCase();
+      var slotByCh = {};
+      for (var msi = 0; msi < mCat.slots.length; msi++) if (!slotByCh[mCat.slots[msi].channelId]) slotByCh[mCat.slots[msi].channelId] = mCat.slots[msi];
+      var lines = ['#EXTM3U'];
+      for (var mci = 0; mci < mCat.channels.length; mci++) {
+        var ch2 = mCat.channels[mci];
+        if (fCat !== 'all' && ch2.category !== fCat) continue;
+        if (fReg === 'global' && ch2.broadcastRegionPolicy !== 0) continue;
+        if (fReg === 'japan' && ch2.broadcastRegionPolicy !== 1) continue;
+        var sl2 = slotByCh[ch2.id];
+        if (fQ) {
+          var hay = (ch2.id + ' ' + ch2.name + ' ' + ((sl2 && sl2.title) || '') + ' ' + ((sl2 && sl2.casts && sl2.casts.join(' ')) || '')).toLowerCase();
+          if (hay.indexOf(fQ) === -1) continue;
+        }
+        if (!ch2.playback || !ch2.playback.hls) continue;
+        var sName = ((sl2 ? (ch2.name + ' - ' + sl2.title) : ch2.name)).replace(/[\r\n,]+/g, ' ').trim();
+        var sGrp = (ABEMA_CATEGORY_LABELS_[ch2.category] || 'ABEMA').replace(/["\r\n]+/g, '');
+        var logoA = (sl2 && sl2.thumbnailUrl) ? (' tvg-logo="' + sl2.thumbnailUrl.replace(/"/g, '') + '"') : '';
+        lines.push('#EXTINF:-1 tvg-id="' + ch2.id + '"' + logoA + ' group-title="' + sGrp + '",' + sName);
+        lines.push('#EXTVLCOPT:http-referrer=https://abema.tv/');
+        lines.push(ch2.playback.hls);
+      }
+      var safeTag = fCat.replace(/[^a-z0-9_-]/gi, '') || 'all';
+      return textRes_(200, lines.join('\n') + '\n', 'audio/x-mpegurl; charset=utf-8', {
+        'Content-Disposition': 'attachment; filename="abema_' + safeTag + '.m3u"'
+      });
+    } catch (e) {
+      return jsonRes_(502, { ok: false, message: 'M3U生成に失敗しました。' });
+    }
+  }
+  return jsonRes_(501, { ok: false, message: 'このABEMAエンドポイントはGAS版では非対応です' });
+}
+
+/* ---------- Kaito Downloader (Invidious + YouTube oEmbed, pure HTTP) ---------- */
+
+var DL_INVIDIOUS_INSTANCES_ = [
+  'https://yt.omada.cafe',
+  'https://inv.nadeko.net',
+  'https://invidious.nerdvpn.de',
+  'https://invidious.privacydev.net',
+  'https://invidious.drgns.space',
+  'https://vid.puffyan.us',
+  'https://inv.tux.pizza',
+  'https://invidious.flokinet.to',
+  'https://yewtu.be'
+];
+
+function dlExtractVideoId_(input) {
+  if (!input) return null;
+  var trimmed = String(input).trim().replace(/^["'＜<]|["'＞>]$/g, '');
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  var pats = [
+    /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/live\/)([\w-]{11})/,
+    /[?&]v=([\w-]{11})/,
+    /([\w-]{11})/
+  ];
+  for (var i = 0; i < pats.length; i++) {
+    var m = trimmed.match(pats[i]);
+    if (m && m[1] && m[1].length === 11) return m[1];
+  }
+  return null;
+}
+
+function dlFormatBytes_(bytes) {
+  if (!bytes) return 'サイズ不明';
+  var num = typeof bytes === 'string' ? parseInt(bytes, 10) : Number(bytes);
+  if (!num || isNaN(num) || num <= 0) return 'サイズ不明';
+  var units = ['B', 'KB', 'MB', 'GB'];
+  var i = 0, size = num;
+  while (size >= 1024 && i < units.length - 1) { size /= 1024; i++; }
+  return size.toFixed(1) + ' ' + units[i];
+}
+
+function dlFetchInvidious_(endpoint) {
+  for (var i = 0; i < DL_INVIDIOUS_INSTANCES_.length; i++) {
+    var inst = DL_INVIDIOUS_INSTANCES_[i];
+    try {
+      var resp = UrlFetchApp.fetch(inst + endpoint, {
+        method: 'get', muteHttpExceptions: true,
+        headers: { 'User-Agent': NICO_UA, 'Accept': 'application/json' }
+      });
+      if (resp.getResponseCode() === 200) {
+        return { data: JSON.parse(resp.getContentText() || '{}'), instance: inst };
+      }
+    } catch (e) {}
+  }
+  throw new Error('Invidious APIへ接続できませんでした。');
+}
+
+function dlFetchImageBase64_(imageUrl, videoId) {
+  if (imageUrl && imageUrl.indexOf('data:') === 0) return imageUrl;
+  var tries = [];
+  if (imageUrl) {
+    var u = String(imageUrl);
+    if (u.indexOf('//') === 0) u = 'https:' + u;
+    if (u.charAt(0) === '/') u = 'https://i.ytimg.com' + u;
+    tries.push(u);
+  }
+  if (videoId) {
+    tries.push('https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg');
+    tries.push('https://i.ytimg.com/vi/' + videoId + '/mqdefault.jpg');
+  }
+  for (var i = 0; i < tries.length; i++) {
+    try {
+      validatePublicUrl_(tries[i]);
+      var r = UrlFetchApp.fetch(tries[i], {
+        muteHttpExceptions: true,
+        headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.youtube.com/' }
+      });
+      if (r.getResponseCode() === 200) {
+        var bytes = r.getContent();
+        if (bytes.length > 500 && bytes.length < 1500000) {
+          var ct = String(getHeaderCaseInsensitive_(r.getHeaders() || {}, 'content-type') || 'image/jpeg').split(';')[0].trim();
+          return 'data:' + ct + ';base64,' + Utilities.base64Encode(bytes);
+        }
+      }
+    } catch (e) {}
+  }
+  if (videoId) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">' +
+      '<rect width="640" height="360" fill="#050505"/><circle cx="320" cy="180" r="44" fill="#dc2626"/>' +
+      '<polygon points="310,162 338,180 310,198" fill="#ffffff"/>' +
+      '<text x="320" y="255" font-family="sans-serif" font-size="16" font-weight="bold" fill="#ef4444" text-anchor="middle">YouTube Video (' + videoId + ')</text></svg>';
+    return 'data:image/svg+xml;base64,' + Utilities.base64Encode(Utilities.newBlob(svg, 'image/svg+xml').getBytes());
+  }
+  return imageUrl || '';
+}
+
+function dlIsAllowedUrl_(rawUrl) {
+  try {
+    var p = parseUrlParts_(rawUrl);
+    if (!p || (p.protocol !== 'https:' && p.protocol !== 'http:')) return false;
+    validatePublicUrl_(rawUrl);
+    var host = p.host.toLowerCase();
+    if (host === 'googlevideo.com' || host.slice(-16) === '.googlevideo.com') return true;
+    for (var i = 0; i < DL_INVIDIOUS_INSTANCES_.length; i++) {
+      var ip = parseUrlParts_(DL_INVIDIOUS_INSTANCES_[i]);
+      if (ip && ip.host.toLowerCase() === host) return true;
+    }
+    return false;
+  } catch (e) { return false; }
+}
+
+function dlBuildCandidateUrls_(rawUrl, videoIdParam, itagParam, formatType) {
+  var vid = dlExtractVideoId_(videoIdParam) || (rawUrl.match(/[?&]id=([\w-]{11})/) || [])[1] || '';
+  var itag = itagParam || (formatType === 'audio' ? '140' : formatType === '720p' ? '22' : formatType === '1080p' ? '137' : '18');
+  var urls = [];
+  if (rawUrl && dlIsAllowedUrl_(rawUrl)) urls.push(rawUrl);
+  if (vid) {
+    for (var i = 0; i < 4 && i < DL_INVIDIOUS_INSTANCES_.length; i++) {
+      urls.push(DL_INVIDIOUS_INSTANCES_[i] + '/latest_version?id=' + encodeURIComponent(vid) + '&itag=' + encodeURIComponent(itag));
+    }
+  }
+  return { urls: urls, videoId: vid, itag: itag };
+}
+
+function dlFetchMedia_(urls, reqHeaders) {
+  var hdrs = { 'User-Agent': NICO_UA, 'Referer': 'https://www.youtube.com/' };
+  var rangeHdr = getHeaderCaseInsensitive_(reqHeaders, 'range');
+  if (rangeHdr) hdrs['Range'] = rangeHdr;
+  for (var i = 0; i < urls.length; i++) {
+    if (!dlIsAllowedUrl_(urls[i])) continue;
+    try {
+      var r = UrlFetchApp.fetch(urls[i], { method: 'get', muteHttpExceptions: true, headers: hdrs });
+      var code = r.getResponseCode();
+      var ct = String(getHeaderCaseInsensitive_(r.getHeaders() || {}, 'content-type') || '').toLowerCase();
+      if ((code === 200 || code === 206) && ct.indexOf('text/html') !== 0 && ct.indexOf('application/json') !== 0) {
+        return r;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+function handleDownloaderApi_(pathname, query, reqHeaders) {
+  if (pathname === '/api/dl-yt/video-info') {
+    var q = String(query.v || query.url || query.q || '').trim();
+    if (!q) return jsonRes_(400, { error: '動画URLまたはIDを入力してください。' });
+    var videoId = dlExtractVideoId_(q);
+    if (!videoId) return jsonRes_(400, { error: '有効なYouTube動画ID/URLが見つかりませんでした。' });
+    var data = null;
+    var instanceUsed = 'Invidious (Auto)';
+    try {
+      var inv = dlFetchInvidious_('/api/v1/videos/' + videoId);
+      data = inv.data;
+      instanceUsed = inv.instance;
+    } catch (e) {
+      try {
+        var oe = UrlFetchApp.fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + videoId + '&format=json', { muteHttpExceptions: true });
+        if (oe.getResponseCode() === 200) {
+          var oed = JSON.parse(oe.getContentText() || '{}');
+          data = {
+            title: oed.title || ('YouTube Video (' + videoId + ')'),
+            author: oed.author_name || 'YouTube Creator',
+            authorUrl: oed.author_url || '',
+            description: '動画情報を取得しました。',
+            lengthSeconds: 0, viewCount: 0, publishedText: 'YouTube',
+            formatStreams: [{ qualityLabel: '360p', container: 'mp4', type: 'video/mp4', url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=18', clen: 0 }],
+            adaptiveFormats: [{ type: 'audio/mp4', container: 'm4a', audioQuality: 'AUDIO_QUALITY_MEDIUM', url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=140', clen: 0 }]
+          };
+          instanceUsed = 'YouTube oEmbed Fallback';
+        }
+      } catch (e2) {}
+    }
+    if (!data) {
+      data = {
+        title: 'YouTube 動画 (' + videoId + ')',
+        author: 'YouTube クリエイター',
+        authorUrl: 'https://www.youtube.com/watch?v=' + videoId,
+        description: '動画情報を解析しました。',
+        lengthSeconds: 0, viewCount: 0, publishedText: 'YouTube',
+        formatStreams: [{ qualityLabel: '360p', container: 'mp4', type: 'video/mp4', url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=18', clen: 0 }],
+        adaptiveFormats: [{ type: 'audio/mp4', container: 'm4a', audioQuality: 'AUDIO_QUALITY_MEDIUM', url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=140', clen: 0 }]
+      };
+      instanceUsed = 'Direct Stream Generator';
+    }
+    var rawThumb = 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg';
+    if (Array.isArray(data.videoThumbnails) && data.videoThumbnails.length > 0) {
+      var bt = data.videoThumbnails[0];
+      for (var ti = 0; ti < data.videoThumbnails.length; ti++) {
+        var qv = data.videoThumbnails[ti].quality;
+        if (qv === 'maxres' || qv === 'high' || qv === 'medium') { bt = data.videoThumbnails[ti]; break; }
+      }
+      if (bt && bt.url) rawThumb = bt.url;
+    }
+    var b64Thumb = dlFetchImageBase64_(rawThumb, videoId);
+    var allFormats = [];
+    if (Array.isArray(data.formatStreams)) {
+      for (var fi = 0; fi < data.formatStreams.length; fi++) {
+        var fs = data.formatStreams[fi];
+        var ql = String(fs.qualityLabel || (fs.height || 720) + 'p');
+        allFormats.push({
+          id: 'fs_' + (fs.qualityLabel || fs.resolution || 'std') + '_' + (fs.container || 'mp4'),
+          qualityLabel: ql,
+          formatType: ql.indexOf('360p') !== -1 ? '360p' : (ql.indexOf('720p') !== -1 ? '720p' : 'other'),
+          container: fs.container || 'mp4', mimeType: fs.type || ('video/' + (fs.container || 'mp4')),
+          hasVideo: true, hasAudio: true, url: fs.url,
+          isGoogleVideo: Boolean(fs.url && fs.url.indexOf('googlevideo.com') !== -1),
+          sizeFormatted: dlFormatBytes_(fs.size || fs.clen), bitrate: fs.bitrate
+        });
+      }
+    }
+    if (Array.isArray(data.adaptiveFormats)) {
+      for (var ai = 0; ai < data.adaptiveFormats.length; ai++) {
+        var af = data.adaptiveFormats[ai];
+        var isAudio = Boolean((af.type && af.type.indexOf('audio') !== -1) || (!af.qualityLabel && af.audioQuality));
+        var ft = isAudio ? 'audio' : (String(af.qualityLabel || '').indexOf('1080p') !== -1 ? '1080p' : (String(af.qualityLabel || '').indexOf('720p') !== -1 ? '720p' : (String(af.qualityLabel || '').indexOf('360p') !== -1 ? '360p' : 'other')));
+        allFormats.push({
+          id: 'af_' + (af.qualityLabel || 'audio') + '_' + (af.container || 'm4a') + '_' + (af.encoding || 'stream'),
+          qualityLabel: isAudio ? '音声 (MP3)' : (af.qualityLabel || ((af.height || 'HD') + 'p (映像のみ)')),
+          formatType: ft, container: af.container || (isAudio ? 'mp3' : 'mp4'),
+          mimeType: af.type || (isAudio ? 'audio/mp3' : 'video/mp4'),
+          hasVideo: !isAudio, hasAudio: isAudio, url: af.url,
+          isGoogleVideo: Boolean(af.url && af.url.indexOf('googlevideo.com') !== -1),
+          sizeFormatted: dlFormatBytes_(af.clen || af.size), bitrate: af.bitrate
+        });
+      }
+    }
+    var p360 = allFormats.filter(function (f) { return f.hasVideo && f.hasAudio && (f.qualityLabel.indexOf('360p') !== -1 || f.formatType === '360p'); })[0];
+    if (!p360) {
+      p360 = { id: 'fb_360p', qualityLabel: '360p (標準)', formatType: '360p', container: 'mp4', mimeType: 'video/mp4', hasVideo: true, hasAudio: true, url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=18', isGoogleVideo: false, sizeFormatted: '標準 (MP4)' };
+      allFormats.push(p360);
+    }
+    var p1080 = allFormats.filter(function (f) { return f.hasVideo && f.qualityLabel.indexOf('1080p') !== -1; })[0];
+    if (!p1080) {
+      p1080 = { id: 'fb_1080p', qualityLabel: '1080p (映像のみ)', formatType: '1080p', container: 'mp4', mimeType: 'video/mp4', hasVideo: true, hasAudio: false, url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=137', isGoogleVideo: false, sizeFormatted: '1080p HD (映像のみ)' };
+      allFormats.push(p1080);
+    }
+    var audioOnly = allFormats.filter(function (f) { return !f.hasVideo && f.hasAudio; });
+    if (audioOnly.length === 0) {
+      var fbA = { id: 'fb_audio', qualityLabel: '音声 (MP3)', formatType: 'audio', container: 'mp3', mimeType: 'audio/mp3', hasVideo: false, hasAudio: true, url: 'https://yt.omada.cafe/latest_version?id=' + videoId + '&itag=140', isGoogleVideo: false, sizeFormatted: '軽量 (MP3)' };
+      audioOnly = [fbA]; allFormats.push(fbA);
+    }
+    return jsonRes_(200, {
+      videoId: videoId, title: data.title || 'Untitled Video', description: data.description || '',
+      author: data.author || 'Unknown Channel', authorUrl: data.authorUrl || '',
+      lengthSeconds: data.lengthSeconds || 0, viewCount: data.viewCount || 0, publishedText: data.publishedText || '',
+      thumbnailUrl: b64Thumb, rawThumbnailUrl: rawThumb,
+      formats: { p360: p360, audioOnly: audioOnly, p1080pVideoOnly: p1080, allFormats: allFormats },
+      invidiousInstanceUsed: instanceUsed
+    });
+  }
+  if (pathname === '/api/dl-yt/search') {
+    var sq = String(query.q || '').trim();
+    if (!sq) return jsonRes_(400, { error: '検索キーワードを入力してください。' });
+    try {
+      var sInv = dlFetchInvidious_('/api/v1/search?q=' + encodeURIComponent(sq) + '&type=video');
+      var arr = Array.isArray(sInv.data) ? sInv.data.slice(0, 12) : [];
+      var results = arr.map(function (item) {
+        var rThumb = (item.videoThumbnails && item.videoThumbnails[0] && item.videoThumbnails[0].url) || ('https://i.ytimg.com/vi/' + item.videoId + '/hqdefault.jpg');
+        return {
+          videoId: item.videoId, title: item.title, author: item.author,
+          lengthSeconds: item.lengthSeconds || 0, viewCount: item.viewCount || 0, publishedText: item.publishedText || '',
+          thumbnailUrl: rThumb, rawThumbnailUrl: rThumb
+        };
+      });
+      return jsonRes_(200, { results: results });
+    } catch (e) {
+      return jsonRes_(500, { error: '動画の検索に失敗しました。' });
+    }
+  }
+  if (pathname === '/api/dl-yt/trending') {
+    try {
+      var tInv = dlFetchInvidious_('/api/v1/trending');
+      var tArr = Array.isArray(tInv.data) ? tInv.data.slice(0, 12) : [];
+      var tResults = tArr.map(function (item) {
+        var rThumb = (item.videoThumbnails && item.videoThumbnails[0] && item.videoThumbnails[0].url) || ('https://i.ytimg.com/vi/' + item.videoId + '/hqdefault.jpg');
+        return {
+          videoId: item.videoId, title: item.title, author: item.author,
+          lengthSeconds: item.lengthSeconds || 0, viewCount: item.viewCount || 0, publishedText: item.publishedText || '',
+          thumbnailUrl: rThumb, rawThumbnailUrl: rThumb
+        };
+      });
+      return jsonRes_(200, { results: tResults });
+    } catch (e) {
+      return jsonRes_(200, { results: [] });
+    }
+  }
+  if (pathname === '/api/dl-yt/thumbnail-base64') {
+    return jsonRes_(200, { thumbnailUrl: dlFetchImageBase64_(String(query.url || ''), String(query.videoId || '')) });
+  }
+  if (pathname === '/api/dl-yt/download-proxy' || pathname === '/api/dl-yt/stream-player') {
+    var rawU = String(query.url || '').trim();
+    var vidP = String(query.videoId || '').trim();
+    var fType = String(query.formatType || '360p');
+    var itagP = String(query.itag || '').trim();
+    if (!rawU && !vidP) return jsonRes_(400, { error: 'No stream URL provided' });
+    var cands = dlBuildCandidateUrls_(rawU, vidP, itagP, fType);
+    var resp = dlFetchMedia_(cands.urls, reqHeaders);
+    if (!resp) return jsonRes_(502, { error: '動画ストリームの取得に失敗しました。' });
+    var bytes = resp.getContent();
+    if (bytes.length > BILI_MAX_BYTES_) {
+      return jsonRes_(413, { error: '動画サイズが大きすぎるためGAS経由では直接取得できません（約8MB上限）。直接URLをご利用ください。' });
+    }
+    var rHdrs = resp.getHeaders() || {};
+    var ct = String(getHeaderCaseInsensitive_(rHdrs, 'content-type') || (fType === 'audio' ? 'audio/mp4' : 'video/mp4'));
+    var outHdrs = { 'Accept-Ranges': 'bytes', 'Content-Length': String(bytes.length) };
+    var cr = getHeaderCaseInsensitive_(rHdrs, 'content-range');
+    if (cr) outHdrs['Content-Range'] = String(cr);
+    if (pathname === '/api/dl-yt/download-proxy') {
+      var fname = String(query.filename || 'video.mp4').replace(/[\r\n"]/g, '_');
+      outHdrs['Content-Disposition'] = 'attachment; filename="' + fname + '"';
+    }
+    return bytesRes_(resp.getResponseCode(), bytes, ct, outHdrs);
+  }
+  return jsonRes_(404, { error: 'Not found' });
+}
+
+/* ---------- NicoNico Pure-HTTP HLS Proxy (master.m3u8 / proxy / segment) ---------- */
+
+function nicoExtractSetCookies_(resp) {
+  var hdrs = (resp.getAllHeaders ? resp.getAllHeaders() : resp.getHeaders()) || {};
+  var raw = null;
+  for (var k in hdrs) {
+    if (hdrs.hasOwnProperty(k) && k.toLowerCase() === 'set-cookie') {
+      raw = hdrs[k];
+      break;
+    }
+  }
+  if (!raw) return [];
+  var arr = Array.isArray(raw) ? raw : [raw];
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    if (typeof arr[i] === 'string' && arr[i].trim()) {
+      out.push(arr[i].split(';')[0].trim());
+    }
+  }
+  return out;
+}
+
+function nicoGetLiveStream_(id, quality, forceRefresh) {
+  var cleanId = String(id || '').replace(/[^a-zA-Z0-9]/g, '');
+  if (!cleanId) return null;
+  var qKey = String(quality || '720');
+  var cache = CacheService.getScriptCache();
+  var ck = 'nico_hls_s_' + cleanId + '_' + qKey;
+  if (!forceRefresh) {
+    try {
+      var hit = cache.get(ck);
+      if (hit) return JSON.parse(hit);
+    } catch (e) {}
+  }
+  try {
+    var htmlRes = UrlFetchApp.fetch('https://www.nicovideo.jp/watch/' + cleanId, {
+      method: 'get', muteHttpExceptions: true,
+      headers: {
+        'User-Agent': NICO_UA,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8'
+      }
+    });
+    var htmlCookies = nicoExtractSetCookies_(htmlRes);
+    var cookieHeader = htmlCookies.join('; ');
+    var html = htmlRes.getContentText('UTF-8') || '';
+    var m = html.match(/name="server-response"[^>]*content="([^"]+)"/) || html.match(/content="([^"]+)"[^>]*name="server-response"/);
+    if (!m) return null;
+    var parsed = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+    var w = parsed && parsed.data && parsed.data.response && parsed.data.response['$watchV4'];
+    var media = w && w.data && w.data.media;
+    var accessRightKey = media && media.accessRightKey;
+    var trackId = w && w.data && w.data.client && w.data.client.watchTrackId;
+    if (!accessRightKey || !trackId || !media.contents || !Array.isArray(media.contents.videos) || !media.contents.videos.length) return null;
+
+    var extractH = function (vidId) { var hm = String(vidId || '').match(/(\d+)p/); return hm ? parseInt(hm[1], 10) : 360; };
+    var targetH = parseInt(qKey, 10) || 720;
+    var avail = media.contents.videos.filter(function (v) { return v.isAvailable; });
+    var sorted = (avail.length ? avail : media.contents.videos).slice().sort(function (a, b) { return extractH(b.id) - extractH(a.id); });
+    var under = sorted.filter(function (v) { return extractH(v.id) <= targetH; });
+    var reg = under.filter(function (v) { return String(v.id || '').indexOf('lowest') === -1; });
+    var pool = reg.length ? reg : (under.length ? under : [sorted[sorted.length - 1]]);
+    var seen = {}, abr = [];
+    for (var i = 0; i < pool.length; i++) {
+      var h = extractH(pool[i].id);
+      if (!seen[h]) { seen[h] = true; abr.push(pool[i]); }
+    }
+    var vChoice = abr[0] || pool[0];
+    var aChoice = (media.contents.audios || []).filter(function (a) { return a.isAvailable; })[0] || media.contents.audios[0];
+    var outputs = (abr.length ? abr : [vChoice]).slice(0, 4).map(function (v) { return [v.id, aChoice.id]; });
+
+    var postHeaders = {
+      'Accept': 'application/json;charset=utf-8',
+      'Content-Type': 'application/json',
+      'X-Access-Right-Key': accessRightKey,
+      'X-Request-With': 'https://www.nicovideo.jp',
+      'X-Frontend-Id': '6',
+      'X-Frontend-Version': '0',
+      'Cookie': cookieHeader,
+      'User-Agent': NICO_UA,
+      'Origin': 'https://www.nicovideo.jp',
+      'Referer': 'https://www.nicovideo.jp/watch/' + cleanId
+    };
+    var postRes = UrlFetchApp.fetch('https://nvapi.nicovideo.jp/v1/watch/' + cleanId + '/access-rights/hls?actionTrackId=' + encodeURIComponent(trackId), {
+      method: 'post', muteHttpExceptions: true, headers: postHeaders, payload: JSON.stringify({ outputs: outputs })
+    });
+    if (postRes.getResponseCode() < 200 || postRes.getResponseCode() >= 300) {
+      postRes = UrlFetchApp.fetch('https://nvapi.nicovideo.jp/v1/watch/' + cleanId + '/access-rights/hls?actionTrackId=' + encodeURIComponent(trackId), {
+        method: 'post', muteHttpExceptions: true, headers: postHeaders, payload: JSON.stringify({ outputs: [[vChoice.id, aChoice.id]] })
+      });
+    }
+    if (postRes.getResponseCode() < 200 || postRes.getResponseCode() >= 300) return null;
+    var postCookies = nicoExtractSetCookies_(postRes);
+    var allCookies = htmlCookies.concat(postCookies).join('; ');
+    var pJson = JSON.parse(postRes.getContentText() || '{}');
+    var m3u8Url = pJson && pJson.data && pJson.data.contentUrl;
+    if (!m3u8Url) return null;
+    var session = { m3u8Url: m3u8Url, cookieHeader: allCookies };
+    try { cache.put(ck, JSON.stringify(session), 600); } catch (e) {}
+    return session;
+  } catch (e) {
+    return null;
+  }
+}
+
+function handleNicoHlsMaster_(rawId, query) {
+  var id = decodeURIComponent(rawId);
+  var quality = String(query.quality || query.q || '720');
+  var audioOnly = query.audioOnly === '1' || query.audioOnly === 'true';
+  var session = nicoGetLiveStream_(id, quality, false);
+  if (!session) return jsonRes_(502, { error: '動画ストリームを取得できませんでした' });
+  try {
+    validatePublicUrl_(session.m3u8Url);
+    var resp = UrlFetchApp.fetch(session.m3u8Url, {
+      method: 'get', muteHttpExceptions: true,
+      headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Cookie': session.cookieHeader }
+    });
+    if (resp.getResponseCode() === 403 || resp.getResponseCode() === 410) {
+      session = nicoGetLiveStream_(id, quality, true);
+      if (!session) return textRes_(502, 'Stream refresh failed');
+      resp = UrlFetchApp.fetch(session.m3u8Url, {
+        method: 'get', muteHttpExceptions: true,
+        headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Cookie': session.cookieHeader }
+      });
+    }
+    if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) return textRes_(resp.getResponseCode(), 'Upstream playlist error');
+    var text = resp.getContentText('UTF-8') || '';
+    var tk = sealToken_({ c: session.cookieHeader });
+    var tkQuery = tk ? ('&tk=' + encodeURIComponent(tk)) : '';
+
+    if (audioOnly) {
+      var am = text.match(/#EXT-X-MEDIA:[^\r\n]*TYPE=AUDIO[^\r\n]*URI="([^"]+)"/i);
+      if (am && am[1]) {
+        var audioSubUrl = resolveUrl_(session.m3u8Url, am[1]);
+        validatePublicUrl_(audioSubUrl);
+        var aResp = UrlFetchApp.fetch(audioSubUrl, {
+          method: 'get', muteHttpExceptions: true,
+          headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Cookie': session.cookieHeader }
+        });
+        if (aResp.getResponseCode() >= 200 && aResp.getResponseCode() < 300) {
+          var aText = aResp.getContentText('UTF-8') || '';
+          aText = aText.replace(/(URI=")([^"]+)(")/g, function (_m, p1, uri, p3) {
+            return p1 + '/api/nico/hls/segment?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(audioSubUrl, uri)) + p3;
+          });
+          aText = aText.split(/\r?\n/).map(function (line) {
+            var tr = line.trim();
+            if (tr && tr.charAt(0) !== '#') {
+              return '/api/nico/hls/segment?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(audioSubUrl, tr));
+            }
+            return line;
+          }).join('\n');
+          return textRes_(200, aText, 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
+        }
+      }
+    }
+
+    text = text.replace(/(URI=")([^"]+)(")/g, function (_m, p1, uri, p3) {
+      return p1 + '/api/nico/hls/proxy?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(session.m3u8Url, uri)) + p3;
+    });
+    text = text.split(/\r?\n/).map(function (line) {
+      var tr = line.trim();
+      if (tr && tr.charAt(0) !== '#') {
+        return '/api/nico/hls/proxy?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(session.m3u8Url, tr));
+      }
+      return line;
+    }).join('\n');
+    return textRes_(200, text, 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
+  } catch (e) {
+    return textRes_(500, (e && e.message) || 'HLS master error');
+  }
+}
+
+function handleNicoHlsProxy_(query) {
+  var id = String(query.id || '');
+  var url = String(query.url || '');
+  var quality = String(query.q || '720');
+  var rawTk = String(query.tk || '');
+  if (!url || !id) return textRes_(400, 'Missing params');
+  try { validatePublicUrl_(url); } catch (e) { return textRes_(400, 'Invalid URL'); }
+
+  var unsealed = rawTk ? unsealToken_(rawTk) : null;
+  var cookieHeader = (unsealed && typeof unsealed.c === 'string') ? unsealed.c : '';
+  var activeTk = rawTk;
+  if (!cookieHeader) {
+    var session = nicoGetLiveStream_(id, quality, false);
+    cookieHeader = session ? session.cookieHeader : '';
+    if (cookieHeader) activeTk = sealToken_({ c: cookieHeader });
+  }
+  try {
+    var resp = UrlFetchApp.fetch(url, {
+      method: 'get', muteHttpExceptions: true,
+      headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Cookie': cookieHeader }
+    });
+    if ((resp.getResponseCode() === 403 || resp.getResponseCode() === 410) && !rawTk) {
+      var ref = nicoGetLiveStream_(id, quality, true);
+      if (ref) {
+        cookieHeader = ref.cookieHeader;
+        activeTk = sealToken_({ c: cookieHeader });
+        resp = UrlFetchApp.fetch(url, {
+          method: 'get', muteHttpExceptions: true,
+          headers: { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Cookie': cookieHeader }
+        });
+      }
+    }
+    if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) return textRes_(resp.getResponseCode(), 'Upstream media playlist error');
+    var text = resp.getContentText('UTF-8') || '';
+    var tkQuery = activeTk ? ('&tk=' + encodeURIComponent(activeTk)) : '';
+    text = text.replace(/(URI=")([^"]+)(")/g, function (_m, p1, uri, p3) {
+      return p1 + '/api/nico/hls/segment?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(url, uri)) + p3;
+    });
+    text = text.split(/\r?\n/).map(function (line) {
+      var tr = line.trim();
+      if (tr && tr.charAt(0) !== '#') {
+        return '/api/nico/hls/segment?id=' + encodeURIComponent(id) + '&q=' + encodeURIComponent(quality) + tkQuery + '&url=' + encodeURIComponent(resolveUrl_(url, tr));
+      }
+      return line;
+    }).join('\n');
+    return textRes_(200, text, 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
+  } catch (e) {
+    return textRes_(500, (e && e.message) || 'HLS proxy error');
+  }
+}
+
+function handleNicoHlsSegment_(query, reqHeaders) {
+  var id = String(query.id || '');
+  var url = String(query.url || '');
+  var quality = String(query.q || '720');
+  var rawTk = String(query.tk || '');
+  if (!url || !id) return textRes_(400, 'Missing params');
+  try { validatePublicUrl_(url); } catch (e) { return textRes_(400, 'Invalid URL'); }
+
+  var unsealed = rawTk ? unsealToken_(rawTk) : null;
+  var cookieHeader = (unsealed && typeof unsealed.c === 'string') ? unsealed.c : '';
+  if (!cookieHeader) {
+    var session = nicoGetLiveStream_(id, quality, false);
+    cookieHeader = session ? session.cookieHeader : '';
+  }
+  var hdrs = { 'User-Agent': NICO_UA, 'Referer': 'https://www.nicovideo.jp/', 'Origin': 'https://www.nicovideo.jp' };
+  if (cookieHeader) hdrs['Cookie'] = cookieHeader;
+  var rangeHdr = getHeaderCaseInsensitive_(reqHeaders, 'range');
+  if (rangeHdr) hdrs['Range'] = rangeHdr;
+
+  try {
+    var resp = UrlFetchApp.fetch(url, { method: 'get', muteHttpExceptions: true, headers: hdrs });
+    if ((resp.getResponseCode() === 403 || resp.getResponseCode() === 410) && !rawTk) {
+      var ref = nicoGetLiveStream_(id, quality, true);
+      if (ref && ref.cookieHeader) {
+        hdrs['Cookie'] = ref.cookieHeader;
+        resp = UrlFetchApp.fetch(url, { method: 'get', muteHttpExceptions: true, headers: hdrs });
+      }
+    }
+    var bytes = resp.getContent();
+    if (bytes.length > BILI_MAX_BYTES_) return jsonRes_(413, { error: 'Segment too large for GAS' });
+    var rHdrs = resp.getHeaders() || {};
+    var ct = String(getHeaderCaseInsensitive_(rHdrs, 'content-type') || 'video/mp4');
+    var outHdrs = { 'Accept-Ranges': 'bytes', 'Content-Length': String(bytes.length), 'Cache-Control': 'private, max-age=300' };
+    var cr = getHeaderCaseInsensitive_(rHdrs, 'content-range');
+    if (cr) outHdrs['Content-Range'] = String(cr);
+    return bytesRes_(resp.getResponseCode(), bytes, ct, outHdrs);
+  } catch (e) {
+    return jsonRes_(500, { error: 'Segment proxy error' });
+  }
+}
+
 /* ---------- Main Router (called by google.script.run) ---------- */
 
 function apiRequest(reqUrl, method, headers, body) {
@@ -1799,9 +5524,23 @@ function apiRequest(reqUrl, method, headers, body) {
     var qIdx = raw.indexOf('?');
     var pathname = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
     var query = qIdx >= 0 ? parseQuery_(raw.slice(qIdx + 1)) : {};
+    var safeHeaders = (headers && typeof headers === 'object') ? headers : {};
+    safeHeaders.__query = query;
 
     if (pathname === '/api/health') {
       return jsonRes_(200, { ok: true, status: 'ok', runtime: 'gas' });
+    }
+    if (pathname.indexOf('/api/os/') === 0) {
+      return handleOsApi_(pathname, method, safeHeaders, body);
+    }
+    if (pathname.indexOf('/api/bili/') === 0) {
+      return handleBiliApi_(pathname, method, query, safeHeaders, body);
+    }
+    if (pathname.indexOf('/api/abema/') === 0) {
+      return handleAbemaApi_(pathname, method, query, safeHeaders, body);
+    }
+    if (pathname.indexOf('/api/dl-yt/') === 0) {
+      return handleDownloaderApi_(pathname, query, safeHeaders);
     }
     if (pathname === '/api/music/top5') {
       return handleGmusicTop5_();
@@ -1825,7 +5564,7 @@ function apiRequest(reqUrl, method, headers, body) {
       return handleIptvChannels_(query);
     }
     if (pathname === '/api/iptv/hls') {
-      return handleIptvHls_(query, headers || {});
+      return handleIptvHls_(query, safeHeaders);
     }
     if (pathname === '/api/gmusic/search') {
       return handleGmusicSearch_(query);
@@ -1863,8 +5602,14 @@ function apiRequest(reqUrl, method, headers, body) {
     var mDic = pathname.match(/^\/api\/nico\/dic\/(.+)$/);
     if (mDic) return handleNicoDic_(mDic[1]);
 
-    if (pathname === '/api/nico/hls/proxy' || pathname === '/api/nico/hls/segment') {
-      return jsonRes_(501, { ok: false, success: false, error: 'この機能はGAS版では非対応です' });
+    var mNicoMaster = pathname.match(/^\/api\/nico\/hls\/([^\/]+)\/master\.m3u8$/);
+    if (mNicoMaster) return handleNicoHlsMaster_(mNicoMaster[1], query);
+
+    if (pathname === '/api/nico/hls/proxy') {
+      return handleNicoHlsProxy_(query);
+    }
+    if (pathname === '/api/nico/hls/segment') {
+      return handleNicoHlsSegment_(query, safeHeaders);
     }
 
     return jsonRes_(501, { ok: false, success: false, error: 'この機能はGAS版では非対応です' });
