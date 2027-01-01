@@ -1752,31 +1752,34 @@ function musicGetClientConfig_() {
   return cfg;
 }
 
-function musicYtPost_(endpoint, payload, gl) {
+function musicYtPost_(endpoint, payload, gl, isValidFn) {
   var region = musicNormGl_(gl);
   var hl = musicGlToHl_(region);
   var cfg = musicGetClientConfig_();
   var hosts = ['youtubei.googleapis.com', 'www.googleapis.com', 'music.youtube.com'];
   var lastErr = null;
-  var tries = cfg.visitorData ? [cfg.visitorData, ''] : [''];
+  var lastValidEmpty = null;
+  var tries = cfg.visitorData
+    ? [{ v: cfg.visitorData, g: region, h: hl }, { v: '', g: region, h: hl }, { v: '', g: 'US', h: 'en' }]
+    : [{ v: '', g: region, h: hl }, { v: '', g: 'US', h: 'en' }];
 
   for (var t = 0; t < tries.length; t++) {
-    var visitorId = tries[t];
+    var tr = tries[t];
     for (var h = 0; h < hosts.length; h++) {
       var host = hosts[h];
       var isGoogleApis = host.indexOf('googleapis.com') >= 0;
       var clientObj = {
         clientName: 'WEB_REMIX',
         clientVersion: cfg.clientVersion || '1.20261208.11.00',
-        hl: hl,
-        gl: region
+        hl: tr.h,
+        gl: tr.g
       };
-      if (visitorId) clientObj.visitorData = visitorId;
+      if (tr.v) clientObj.visitorData = tr.v;
       var body = Object.assign({ context: { client: clientObj } }, payload || {});
       var headers = {
-        'Accept-Language': hl + ',en-US;q=0.9,en;q=0.8'
+        'Accept-Language': tr.h + ',en-US;q=0.9,en;q=0.8'
       };
-      if (visitorId) headers['X-Goog-Visitor-Id'] = visitorId;
+      if (tr.v) headers['X-Goog-Visitor-Id'] = tr.v;
       if (!isGoogleApis) {
         headers['User-Agent'] = NICO_UA;
         headers['Origin'] = 'https://music.youtube.com';
@@ -1796,8 +1799,13 @@ function musicYtPost_(endpoint, payload, gl) {
         var rawText = String(resp.getContentText('UTF-8') || '').trim();
         if (resp.getResponseCode() === 200 && rawText.charAt(0) === '{') {
           var parsed = JSON.parse(rawText);
-          if (parsed && !parsed.error) return parsed;
-          lastErr = new Error((parsed && parsed.error && parsed.error.message) || 'InnerTube API error');
+          if (parsed && !parsed.error) {
+            if (!isValidFn || isValidFn(parsed)) return parsed;
+            lastValidEmpty = parsed;
+            lastErr = new Error('Empty InnerTube response from ' + host);
+          } else {
+            lastErr = new Error((parsed && parsed.error && parsed.error.message) || 'InnerTube API error');
+          }
         } else {
           lastErr = new Error('YouTube Music API HTTP ' + resp.getResponseCode());
         }
@@ -1806,6 +1814,7 @@ function musicYtPost_(endpoint, payload, gl) {
       }
     }
   }
+  if (lastValidEmpty && !isValidFn) return lastValidEmpty;
   throw lastErr || new Error('YouTube Music API request failed');
 }
 
@@ -2381,7 +2390,9 @@ function handleMusicBrowseEntity_(kind, entityId) {
   var cached = cacheGetChunked_(cacheKey);
   if (cached) return jsonRes_(200, JSON.parse(cached));
 
-  var data = musicYtPost_('browse', { browseId: browseId }, 'JP');
+  var data = musicYtPost_('browse', { browseId: browseId }, 'JP', function (d) {
+    return Boolean(d && (d.contents || d.header));
+  });
   var twoCol = (data && data.contents && data.contents.twoColumnBrowseResultsRenderer) || null;
   var twoColTabSecs = (twoCol && twoCol.tabs && twoCol.tabs[0] && twoCol.tabs[0].tabRenderer &&
     twoCol.tabs[0].tabRenderer.content && twoCol.tabs[0].tabRenderer.content.sectionListRenderer &&
@@ -2416,7 +2427,12 @@ function handleMusicBrowseEntity_(kind, entityId) {
     }
   }
 
-  var title = gmusicText_(hObj.title) || id;
+  var micro = (data && data.microformat && data.microformat.microformatDataRenderer) || {};
+  var microTitle = String(micro.title || '').replace(/\s*-\s*YouTube Music$/i, '').trim();
+  var microThumb = (micro.thumbnail && Array.isArray(micro.thumbnail.thumbnails) && micro.thumbnail.thumbnails.length > 0)
+    ? String(micro.thumbnail.thumbnails[micro.thumbnail.thumbnails.length - 1].url || '')
+    : '';
+  var title = gmusicText_(hObj.title) || microTitle || id;
   var straplineRuns = (hObj.straplineTextOne && hObj.straplineTextOne.runs) || [];
   var straplineText = gmusicText_(hObj.straplineTextOne);
   var straplineArtistId = musicExtractBrowseIdFromRuns_(straplineRuns);
@@ -2438,7 +2454,7 @@ function handleMusicBrowseEntity_(kind, entityId) {
   }
   var resolvedArtist = straplineText || subArtist || (kind === 'album' ? 'Artist' : '');
   var resolvedArtistId = straplineArtistId || subArtistId || '';
-  var thumb = gmusicPickThumb_(hObj.thumbnail) || '';
+  var thumb = gmusicPickThumb_(hObj.thumbnail) || microThumb || '';
 
   var secs = singleColSecs.length > 0 ? singleColSecs : twoColSec2.concat(twoColTabSecs);
   var tracks = [];
